@@ -554,8 +554,8 @@ bar that can be checked rather than argued about.
   (inner) and lateral (outer) sides differ, as a real last does. The upper is a
   shell of controllable thickness joined to it.
 - **Sound:** watertight, passes the existing soundness checks, exports an STL.
-- **Printable:** see D78 — at 285 mm it does not fit the A1 bed squarely and
-  must go on diagonally, which the app has to say.
+- **Printable:** see D78 — at 285 mm it does not fit the A1 bed squarely, but it
+  does fit turned about 45°, which the app has to work out and say.
 
 ### B2 — A cartoon-style animal figure
 - **Recognisable:** head, body, four limbs, ears and a tail, in proportions a
@@ -677,29 +677,60 @@ exactly the `PartMesh` the viewport already consumes (D11). Apache-2.0, no
 transitive dependencies, pure WebAssembly — so no exposure to Windows
 Application Control.
 
-## D78 — What the A1 can actually print, and the bed arithmetic that follows (2026-12-14)
+## D78 — What the A1 can actually print, and the footprint arithmetic that follows (2026-12-14, corrected the same day)
 
 The benchmarks of D76 are the first designs whose *printing* constrains the
 *modelling*, so the constraints belong on the record.
 
-### A shoe sole does not fit the bed, and turning it does not help
+### A shoe sole does fit the bed — but only turned, and only because it is not a rectangle
 
-The A1's bed is 256 × 256 mm. A men's US 9 sole is about 285 mm long and 100 mm
-wide. The instinct is that it will go on diagonally, since the bed's diagonal is
-362 mm — and that instinct is wrong.
+**The first version of this entry was wrong, and the way it was wrong is the
+useful part.** It reasoned about the sole's *bounding rectangle*: 285 × 100 mm,
+which at 45° needs `(285 + 100)/√2 = 272 mm` each way, past the 256 mm bed. It
+concluded that a sole must be sawn in half, and the app said so.
 
-A rectangle `w × d` turned by θ occupies `w·cosθ + d·sinθ` by `w·sinθ + d·cosθ`.
-Both have to fit, and the best compromise is 45°, where each comes to
-`(w + d)/√2`. So a part fits turned **iff `w + d ≤ 256·√2 ≈ 362 mm`**. For the
-sole, `285 + 100 = 385`, so it does not fit at any angle. A 300 × 10 mm strip,
-by contrast, comes to 219 mm turned and fits easily — which is why the rule has
-to be the sum, not the diagonal.
+AK pointed out that a sole is not a rectangle. It is narrow and rounded at the
+heel and at the toe — exactly where a diagonal placement needs the room — so a
+rectangle is a model of something with material at its corners that a sole does
+not have. Measured on a realistic US 9 outline (285 mm long, 100 mm at the ball,
+62 mm at the heel, asymmetric through the arch):
 
-**What the app does about it:** `bedAdvice` now distinguishes three cases —
-fits as it stands, fits turned (and says so, because the slicer will not rotate
-it for you), or does not fit at all and needs splitting. A benchmark design that
-cannot be printed in one piece is not a failure of the design; it is something
-the app has to say out loud before an hour is spent on it.
+| | at 0° | best angle |
+|---|---|---|
+| bounding rectangle | 285 × 100 | **272.2 × 272.2** at 45° — does not fit |
+| real outline | 285 × 100 | **222.7 × 222.7** at 45° — fits, with 33 mm to spare |
+
+So a US 9 sole prints in one piece, laid across the bed diagonally. The
+rectangle rule was wrong in the expensive direction: it would have had a part cut
+in two for nothing.
+
+### What the app does about it
+
+`bedFit` asks the question of the part's **actual footprint** — the convex hull
+of its outline, taken from the display mesh's vertices — and searches rotations
+for one where the axis-aligned box fits. Three answers: fits as it stands, fits
+turned (and it reports the angle, counter-clockwise, because the slicer will not
+find it for you), or does not fit at any angle and needs splitting.
+
+- **Why the convex hull is enough, and not an approximation of the wrong thing:**
+  the axis-aligned box around a set of points is the box around its convex hull,
+  at every angle. A part with a concave waist has a hull slightly larger than
+  itself — so a hull that fits means the part fits, which is the direction to be
+  wrong in.
+- **Why it is cheap enough to run on every build:** the hull would otherwise mean
+  sorting every vertex of the display mesh, tens of thousands of them. Akl and
+  Toussaint's filter — discard anything inside the quadrilateral of the four
+  extreme points — removes almost all of them first.
+- **The search** is a degree at a time over the 0–90° that matters, then a
+  hundredth of a degree around the winner. The error from sampling is bounded by
+  the extent times the step in radians, so that is accurate to well under a
+  tenth of a millimetre on a part the size of the bed.
+- **Without a footprint** — nothing has built yet, or a caller that has only a
+  size — it falls back to the bounding rectangle, which is pessimistic and
+  honestly so.
+
+**Splitting a part is therefore not a requirement for B1.** It stays a good idea
+for M6, because something will eventually be too big, but no benchmark needs it.
 
 ### Material, for each benchmark
 
@@ -722,9 +753,8 @@ the app has to say out loud before an hour is spent on it.
 
 - **Wall thickness** of 1.2 mm (three passes of a 0.4 mm nozzle) is the floor
   for anything structural, and TPU wants more.
-- **Splitting a part** is going to be needed for B1 whatever happens, so a way
-  to cut a design along a plane and keep both halves is a real requirement, not
-  a nicety. It lands in M6 with the rest of the printing work unless B1 needs it
-  sooner.
+- **Splitting a part** is *not* needed for B1, which was the first version of
+  this entry's mistake. A way to cut a design along a plane and keep both halves
+  is still worth having in M6, for the day something genuinely does not fit.
 - **Nothing here changes the geometry kernel.** It changes what the app should
   say, and when.

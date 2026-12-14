@@ -30,8 +30,10 @@ You can, start to finish, on your own machine:
   a box in the sidebar, so a generated design is adjustable without reading the
   code.
 - **See it live** with the volume and overall size in the header, and advice if
-  the part is past the 256 mm bed — including whether turning it diagonally
-  would be enough, which for a shoe sole it is not (D78).
+  the part is past the 256 mm bed. The advice is worked out from the part's real
+  outline, not its bounding box, and names the angle to turn it to — a US 9 shoe
+  sole needs 272 mm as a rectangle and only 223 mm as the shape it actually is,
+  so it prints in one piece at about 45° (D78).
 - **Save and open** designs as JSON — items or script — and pick up where you
   left off. Files written by the previous version are read and upgraded.
 - **Export a binary STL** and slice it in Bambu Studio.
@@ -117,7 +119,7 @@ That is one milestone more than the original five. See D77.
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (676 tests, 19 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (685 tests, 20 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed

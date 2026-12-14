@@ -19,6 +19,7 @@ import type { ShapeCatalogEntry } from "../shapes/shapeLibrary";
 import type { Design } from "../design";
 import type { PartMesh } from "../mesh";
 import type { SizeMm } from "../printer";
+import type { Footprint } from "../footprint";
 import type { DeclaredParam } from "../script/api";
 
 export type WorkerRequest =
@@ -53,6 +54,8 @@ export type WorkerResponse =
       requestId: number;
       volumeMm3: number;
       sizeMm: SizeMm;
+      /** The part's outline on the bed, for the fit advice (D78). */
+      footprint: Footprint;
       mesh: PartMesh;
       /** What a script declared and said. Absent for a design built from items. */
       declared?: DeclaredParam[];
@@ -123,12 +126,12 @@ ctx.onmessage = async (event) => {
     await kernelReady;
     switch (request?.type) {
       case "build": {
-        const { volumeMm3, sizeMm, mesh, declared, notes } = buildDesign(request.design);
+        const { volumeMm3, sizeMm, footprint, mesh, declared, notes } = buildDesign(request.design);
         // Hand the mesh buffers over rather than cloning them; the worker has
         // no further use for them. The request id goes back out so the page can
         // drop results for edits the user has already typed past.
         ctx.postMessage(
-          { type: "result", requestId: request.requestId, volumeMm3, sizeMm, mesh, declared, notes },
+          { type: "result", requestId: request.requestId, volumeMm3, sizeMm, footprint, mesh, declared, notes },
           meshBuffers(mesh),
         );
         break;

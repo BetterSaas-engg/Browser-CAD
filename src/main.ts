@@ -713,7 +713,7 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
        * Before the status line, not after: withdrawing a stale bed notice goes
        * through `clearError`, which also clears the status line's state.
        */
-      const advice = bedAdvice(message.sizeMm);
+      const advice = bedAdvice(message.sizeMm, message.footprint);
       if (advice) {
         showNotice(advice);
         bedAdviceShowing = true;

@@ -11,6 +11,8 @@ import { isScriptDesign } from "../design";
 import type { Design, DesignItem, ItemDesign } from "../design";
 import type { PartMesh } from "../mesh";
 import type { SizeMm } from "../printer";
+import { footprintOfVertices } from "../footprint";
+import type { Footprint } from "../footprint";
 import { refuse } from "../refusal";
 import { runDesignScript } from "../script/run";
 import type { DeclaredParam } from "../script/api";
@@ -49,6 +51,14 @@ export interface PartData {
    * caliper would find, and it is what decides whether the part fits the bed.
    */
   sizeMm: SizeMm;
+  /**
+   * The outline the part casts on the bed, as a convex hull.
+   *
+   * Carried back so the page can work out whether the part fits turned, which
+   * its bounding box cannot answer: a shoe sole is narrow and rounded exactly
+   * where a diagonal placement needs the room (D78).
+   */
+  footprint: Footprint;
   mesh: PartMesh;
   /** Parameters a script declared. Absent for a design built from items. */
   declared?: DeclaredParam[];
@@ -63,7 +73,13 @@ export interface PartData {
  */
 export function buildShape(shapeId: string, params: ParamValues): PartData {
   const shape = shapeById(shapeId).build(params);
-  return { volumeMm3: measureVolume(shape), sizeMm: sizeOf(shape), mesh: toPartMesh(shape) };
+  const mesh = toPartMesh(shape);
+  return {
+    volumeMm3: measureVolume(shape),
+    sizeMm: sizeOf(shape),
+    footprint: footprintOfVertices(mesh.vertices),
+    mesh,
+  };
 }
 
 /** Build one item from the library and put it where the design says. */
@@ -196,5 +212,12 @@ export function buildDesign(design: Design): PartData {
     );
   }
 
-  return { volumeMm3: measureVolume(shape), sizeMm: sizeOf(shape), mesh, declared, notes };
+  return {
+    volumeMm3: measureVolume(shape),
+    sizeMm: sizeOf(shape),
+    footprint: footprintOfVertices(mesh.vertices),
+    mesh,
+    declared,
+    notes,
+  };
 }
