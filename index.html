@@ -641,10 +641,11 @@
       <h1>browser-cad</h1>
       <p id="status">Starting…</p>
       <button id="design-new" type="button" title="Start a fresh design">New</button>
-      <button id="design-open" type="button" title="Load a design from a .json file">Open</button>
+      <button id="design-open" type="button" title="Load a design (.json) or a script (.js)">Open</button>
       <button id="design-save" type="button" title="Download the design as design.json">Save</button>
       <!-- The real control is the Open button; this is only the mechanism. -->
-      <input id="design-file" type="file" accept=".json,application/json" hidden />
+      <!-- A .js file is read as a script; anything else as a design document. -->
+      <input id="design-file" type="file" accept=".json,.js,application/json,text/javascript" hidden />
       <button id="fit-view" type="button" title="Re-frame the part">Fit view</button>
       <!-- Disabled in the markup, not just from script: there is a window
            between parsing this and main.ts running where it would otherwise

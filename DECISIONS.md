@@ -758,3 +758,93 @@ for M6, because something will eventually be too big, but no benchmark needs it.
   is still worth having in M6, for the day something genuinely does not fit.
 - **Nothing here changes the geometry kernel.** It changes what the app should
   say, and when.
+
+## D79 — Freeform is lofting through sections, and the three things that were missing (2026-12-14)
+
+**What:** `curve(points)` draws a smooth closed outline through a list of
+points, and `loft` gained an axis, a per-section station, and a per-section
+offset, scale and turn.
+
+**Why those three and not others.** D76 named exactly what stood between M2 and
+a shoe, and it was not a want of cleverness:
+
+1. **No way to state a freeform outline.** Every sketch function produced a
+   rectangle, a circle, a polygon or a polyline. A sole's outline is none of
+   those. `curve` interpolates a B-spline through the points and closes it
+   smoothly, so the result is an *exact* curve — it lofts, fillets and shells
+   like anything else, which a many-sided polygon would not.
+2. **Loft only stacked sections in Z.** A shoe's stations run heel to toe.
+   `{ axis: "X" }` puts the sections in the YZ plane, where a section's own x is
+   the part's width and its y is the part's height — which is how anybody draws a
+   cross-section anyway.
+3. **No section could be offset from the next.** This is the one that makes a
+   shape *asymmetric*, and it is the difference between a last and a lozenge. A
+   real last's stations do not share a centreline: the medial side carries more
+   width through the arch. `offset: [a, b]` shifts a section within its own
+   plane.
+
+**Why lofting rather than NURBS surfaces or sculpting** is argued in D77. The
+short version: it is how lasts and hulls have always been drawn, OpenCascade's
+answer is an exact B-spline surface, and every station stays a function of the
+part's parameters — so the result is still editable, which sculpting output is
+not.
+
+**Measured, not assumed.** The axis mapping was checked by lofting the same two
+20 × 10 sections 50 apart along each axis and confirming the part comes out
+50 × 20 × 10, 20 × 50 × 10 and 20 × 10 × 50 with the volume exactly 10,000 mm³
+each time. `curve` was checked by interpolating a ring of points and watching it
+converge on a circle: four points undershoot by 9.3%, sixteen by 0.15%, always
+*under*, because a spline cuts the corner between widely-spaced points.
+
+**What is still missing:** sweeping a section along a 3D path. A loft through
+stations placed along a curve does the same job with more control, which is how
+the grip's curved axis is built, so there has been no need for it.
+
+## D80 — The display mesh is tessellated in proportion to the part (2026-12-14, revises D14's display figure)
+
+**The bug, found by profiling the shoe benchmark rather than by guessing.**
+Building the whole shoe took about nine seconds, and the geometry was not the
+problem: `runDesignScript` took **39 ms** for the sole, and `toPartMesh` took
+**2,056 ms** and produced **124,000 triangles**. For the shoe with its vamp:
+5.3 seconds of geometry against 3.5 seconds of tessellation and **222,230
+triangles**. Every keystroke paid it, and the browser then had to upload and
+draw all of it.
+
+**The cause:** the display tolerance was a flat 0.01 mm, chosen when the only
+curve in the app was a 5 mm hole in a 40 mm plate, where it costs nothing. A
+chord tolerance is an *absolute* length, so on a 285 mm doubly-curved surface it
+asks for a hundred times the detail it was ever meant to give.
+
+**What:** the display tolerance is now `max(0.01 mm, longest dimension / 4000)`.
+A 40 mm part lands on the 0.01 mm floor and is tessellated exactly as before; a
+285 mm part gets 0.071 mm, about a fifth of a nozzle width and invisible at any
+zoom the part fits in. The benchmark suite went from 122 seconds to 61.
+
+**What is deliberately unchanged:**
+- **The angular tolerance**, at 0.1 rad. It is what keeps a small bore round; a
+  2 mm hole in a 300 mm part would be a hexagon if only the chord limit had a
+  say.
+- **The STL tolerance**, at 0.005 mm absolute (D17). Those bytes are the part,
+  not a picture of it, and 5 µm is already settled as far more than enough. The
+  export is the one place where a fixed figure is right.
+
+**Watch:** this makes the on-screen mesh coarser for large parts, and the mesh
+soundness check (D51) runs on those same triangles. A coarser mesh is still
+closed — tessellation does not open holes — but if a future check cares about
+absolute vertex spacing it will need to know this number is no longer fixed.
+
+## D81 — The app opens a `.js` file as a script (2026-12-14)
+
+**What:** the Open button now accepts `.js` as well as `.json`. A `.js` file is
+read as a script design; anything else is parsed as a design document.
+
+**Why:** the benchmark samples in `samples/` are real scripts — a hundred lines
+of commented JavaScript each. Keeping them as design documents would mean every
+newline escaped inside a JSON string, which is not something a person can read
+or edit, and keeping *both* would mean keeping each one twice and watching them
+drift. Reading either format costs one branch and removes the question.
+
+**Consequence worth knowing:** a `.js` file carries no saved parameter values,
+because a script declares its own and the file format is just the source. Opening
+one always starts from the script's declared defaults. That is the right
+behaviour for a sample, and the reason Save still writes `.json`.

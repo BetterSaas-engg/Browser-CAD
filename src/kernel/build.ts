@@ -19,16 +19,45 @@ import type { DeclaredParam } from "../script/api";
 import { assertShapeIsSound, findMeshProblem } from "./soundness";
 
 /**
- * How finely to tessellate for display. Fine enough that a 5 mm hole reads as
- * round. Display only — the kernel keeps the exact geometry, and STL export
- * tessellates separately and more finely.
+ * How finely to tessellate for display, as a fraction of the part's own size.
+ *
+ * **A fixed tolerance does not scale, and the shoe benchmark proved it.** The
+ * old figure was a flat 0.01 mm, chosen for a 40 mm plate with a 5 mm hole,
+ * where it costs nothing. On a 285 mm lofted sole it produced **222,000
+ * triangles and took 3.5 seconds** — ten times longer than building the geometry
+ * itself, which took 39 ms. Every keystroke paid it, and the browser then had to
+ * upload and draw all of it.
+ *
+ * One four-thousandth of the longest dimension keeps the old behaviour for small
+ * parts (a 40 mm part lands on the floor below) and gives a 285 mm part 0.071 mm
+ * — about a fifth of a nozzle width, and invisible on screen at any zoom the
+ * part fits in. This is the *display* mesh only; the STL is tessellated
+ * separately and far more finely (D17), because those bytes are the part.
  */
-const MESH_OPTIONS = { tolerance: 0.01, angularTolerance: 0.1 } as const;
+const DISPLAY_TOLERANCE_FRACTION = 1 / 4000;
+
+/** Never coarser than this, however small the part. */
+const DISPLAY_TOLERANCE_FLOOR_MM = 0.01;
+
+/**
+ * The angular limit stays fixed.
+ *
+ * It is what keeps a small hole round — a 2 mm bore in a 300 mm part would be a
+ * hexagon if only the chord tolerance had a say.
+ */
+const DISPLAY_ANGULAR_TOLERANCE = 0.1;
 
 /** Tessellate a solid into the plain mesh format the viewport consumes. */
 export function toPartMesh(shape: Shape3D): PartMesh {
-  const { vertices, triangles, normals } = shape.mesh(MESH_OPTIONS);
-  const { lines } = shape.meshEdges(MESH_OPTIONS);
+  const [min, max] = shape.boundingBox.bounds;
+  const longest = Math.max(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
+  const options = {
+    tolerance: Math.max(DISPLAY_TOLERANCE_FLOOR_MM, longest * DISPLAY_TOLERANCE_FRACTION),
+    angularTolerance: DISPLAY_ANGULAR_TOLERANCE,
+  };
+
+  const { vertices, triangles, normals } = shape.mesh(options);
+  const { lines } = shape.meshEdges(options);
   return {
     vertices: new Float32Array(vertices),
     triangles: new Uint32Array(triangles),

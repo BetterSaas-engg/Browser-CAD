@@ -6,9 +6,9 @@
 import type { WorkerRequest, WorkerResponse } from "./kernel/worker";
 import type { Design, ItemDesign, ScriptDesign } from "./design";
 import type { ShapeCatalogEntry } from "./shapes/shapeLibrary";
-import { defaultDesign, defaultScriptDesign, isScriptDesign } from "./design";
+import { DESIGN_VERSION, defaultDesign, defaultScriptDesign, isScriptDesign } from "./design";
 import { bedAdvice, describeSize } from "./printer";
-import { autosave, parseDesign, restoreAutosave, serialiseDesign } from "./designFile";
+import { autosave, parseDesign, restoreAutosave, serialiseDesign, validateDesign } from "./designFile";
 import { createViewport } from "./viewport/viewport";
 import { createDesignControls } from "./ui/designControls";
 import { createScriptControls } from "./ui/scriptControls";
@@ -516,7 +516,18 @@ fileInput.addEventListener("change", async () => {
     return;
   }
 
-  const result = parseDesign(text, shapeCatalog);
+  /*
+   * A `.js` file is a script, not a design document.
+   *
+   * The samples in `samples/` are kept as plain JavaScript because that is what
+   * a person can read and edit — a script wrapped in JSON, with every newline
+   * escaped, is not. Rather than keep each one twice, the app reads either:
+   * a `.js` file becomes a script design, and anything else is parsed as JSON.
+   */
+  const result = file.name.toLowerCase().endsWith(".js")
+    ? validateDesign({ version: DESIGN_VERSION, script: { source: text, params: {} } }, shapeCatalog)
+    : parseDesign(text, shapeCatalog);
+
   if (!result.ok) {
     // The design on screen is untouched, which is why this is a notice and not
     // an error: nothing has broken, the file was simply not usable.
@@ -525,7 +536,7 @@ fileInput.addEventListener("change", async () => {
   }
   clearError();
   noteEl.textContent = `Opened ${file.name}`;
-  controls.replace(result.design);
+  applyDesign(result.design);
 });
 
 /**

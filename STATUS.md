@@ -3,7 +3,7 @@
 The single source of truth for where browser-cad stands. Updated at the end of
 every milestone.
 
-**Last updated:** 2026-12-14, end of M2.
+**Last updated:** 2026-12-14, end of M3.
 
 ---
 
@@ -17,11 +17,16 @@ You can, start to finish, on your own machine:
     outline), each added to or cut from the ones before it, placed by X/Y/Z and
     a rotation about Z.
   - **Script** — write JavaScript against a curated geometry API. Sketches
-    (rectangles, circles, polygons, polylines, arcs, text), extrude with taper
-    or twist, revolve, loft, booleans, **fillet, chamfer, shell**, mirror,
+    (rectangles, circles, polygons, polylines, arcs, **smooth curves through
+    points**, text), extrude with taper or twist, revolve, **loft through many
+    sections along any axis**, booleans, **fillet, chamfer, shell**, mirror,
     rotation about any axis, and linear and circular patterns. Pressing
     **Script** converts your existing shapes into the script that builds the
     same part, so you start from something that works.
+- **Build freeform shapes** — a shoe last, a hull, a handle — by skinning a
+  solid through cross-sections, each one placed, scaled and turned
+  independently. Offsetting a section within its own plane is what makes a shape
+  asymmetric, which is the difference between a last and a lozenge.
 - **Describe a part in words** and have Claude write the script
   (`npm run dev` only — the API key lives in the dev server). It is tried in the
   kernel before it is applied, and if it does not build, the reason goes back for
@@ -35,7 +40,9 @@ You can, start to finish, on your own machine:
   sole needs 272 mm as a rectangle and only 223 mm as the shape it actually is,
   so it prints in one piece at about 45° (D78).
 - **Save and open** designs as JSON — items or script — and pick up where you
-  left off. Files written by the previous version are read and upgraded.
+  left off. Files written by the previous version are read and upgraded. Open
+  also takes a plain `.js` file and reads it as a script, which is how the
+  samples in `samples/` are kept.
 - **Export a binary STL** and slice it in Bambu Studio.
 
 Everything built is checked for validity *and* watertightness before it is shown
@@ -74,35 +81,44 @@ with surfaces that stay editable and can eventually be pushed and pulled with
 the mouse. Three things to actually make, each with a bar, are the yardstick for
 everything from here (D76):
 
-| | What "good enough" means | M2 | M3 | M4 | M5 |
-|---|---|---|---|---|---|
-| **B1 shoe sole + upper**, US 9 | 285 ± 3 mm long, asymmetric, length/width/toe/heel as parameters | ~25% | ~75% | ~85% | ~95% |
-| **B2 cartoon animal** | recognisable, smoothly blended joins, editable proportions | ~15% | ~40% | ~85% | ~90% |
-| **B3 ergonomic grip** | 100–110 mm circumference, curved axis, finger scallops | ~40% | ~85% | ~95% | ~95% |
+| | What "good enough" means | now | M4 | M5 |
+|---|---|---|---|---|
+| **B1 shoe sole + upper**, US 9 | 285 ± 3 mm long, asymmetric, length/width/toe/heel as parameters | **met** | + organic upper | + drag to edit |
+| **B2 cartoon animal** | recognisable, smoothly blended joins, editable proportions | ~40% | ~85% | ~90% |
+| **B3 ergonomic grip** | 100–110 mm circumference, curved axis, finger scallops | **met** | ~95% | ~95% |
 
-Those are judgements, not measurements, and they are what reordered the plan.
+**B1 and B3 are no longer judgements — they are tests.** `samples/shoe-sole.js`
+and `samples/hand-grip.js` are built by `src/benchmarks.kernel.test.ts` through
+the real kernel on every run, and every clause of their bars is asserted: the
+dimensions, the asymmetry measured across the arch, the soundness, the
+parameters actually changing the part, the build time, and whether it goes on
+the bed. A benchmark that is a test cannot quietly stop being met.
+
+Open either one with the **Open** button to try it.
+
+B2 is still a judgement, because what it needs — smoothly blended joins between
+limbs and a body — is the mesh lane in M4.
 
 ## What's next
 
-**M3 — freeform curves and lofting**, exact geometry. Smooth curves through
-points, closed smooth sections, lofting through many independently-placed
-sections along any axis, and a worked parametric shoe last. This is how lasts
-and hulls have always been designed, it keeps everything parametric, and
-OpenCascade is already a NURBS kernel underneath.
+**M4 — the mesh lane.** `manifold-3d` as a second kernel behind the same mesh
+boundary the viewport already uses, Catmull–Clark subdivision from an editable
+control cage, and SDF blending primitives for joins that are smooth rather than
+stepped. This is what B2 needs and what gives B1 an organic upper.
 
-Then **M4** — the mesh lane: `manifold-3d`, Catmull–Clark subdivision from an
-editable control cage, and SDF blending (which was going to be M3, and moved
-because it is weak on the shoe). **M5** — dragging those control points in the
-viewport. **M6** — printing and product: 3MF, splitting a part for the bed,
+Then **M5** — dragging those control points in the viewport, which is the "push
+and pull" ask. **M6** — printing and product: 3MF, splitting a part for the bed,
 named projects, undo. The adversarial review of the AI and sandbox runs before
-M6.
-
-That is one milestone more than the original five. See D77.
+M6. See D77.
 
 ## Open issues
 
-- **No sweep along a path**, and no 3D path construction. Loft and revolve cover
-  most of what sweep would.
+- **No sweep along a path.** A loft through stations placed along a curve does
+  the same job with more control — it is how the grip's curved axis is built —
+  so there has been no need for it (D79).
+- **No smooth blending between separate solids.** Two lofted pieces meet in a
+  crease, not a fillet. That is what the mesh lane is for (M4), and it is the
+  main thing between here and a convincing cartoon animal.
 - **A script cannot use an imported SVG outline.** Path data has no home in the
   script API, which is also why converting such a design to a script is refused.
 - **`import()` is the known hole in the sandbox** — see D69. It needs a
@@ -119,15 +135,19 @@ That is one milestone more than the original five. See D77.
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (685 tests, 20 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (718 tests, 21 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed
   end to end through the real API and built in the real kernel — a name tag, a
   broom-handle bracket, a bowl and a hexagonal pen pot — all on the first
   attempt. The dev server serves the page and every module.
+  Both benchmark samples are built and measured against their bars on every test
+  run. Three freeform descriptions — a size 9 shoe sole, a cartoon duck, a
+  curved door handle — went through the real API and the real kernel and all
+  built, each reaching for `loft` along X unprompted.
 - **Assumed:** the behaviour of the browser UI itself. AK confirmed the script
   lane, a fillet, a shell, the refusal message and the bed warning by hand. The
-  parameter boxes, the help panel, and Generate writing a script **into** the
-  page have not been watched in a browser by anyone — only through the same code
-  paths, driven by tests.
+  parameter boxes, the help panel, opening a `.js` file, and Generate writing a
+  script **into** the page have not been watched in a browser by anyone — only
+  through the same code paths, driven by tests.

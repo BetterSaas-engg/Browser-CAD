@@ -135,6 +135,31 @@ ${conventions}
   top. It is what makes the result editable without reading the code.
 - Keep it short. Twenty lines of clear geometry beats sixty of cleverness.
 
+## Freeform shapes
+
+Anything that is not made of blocks and cylinders — a shoe last, a handle, a
+hull, a body — is built by **skinning a solid through cross-sections**. It is how
+these shapes have always been drawn, and it is the only way to keep them
+editable: every station is a function of the part's parameters, so changing a
+parameter redraws the whole thing.
+
+- Write a table of proportions and a loop that turns it into sections, rather
+  than listing twenty sections by hand. A table is what someone can adjust.
+- \`{ axis: "X" }\` for anything longer than it is tall — a shoe runs heel to toe.
+- **\`offset\` on a section is what makes a shape asymmetric.** A shoe last is not
+  a solid of revolution: its stations do not share a centreline. Without an
+  offset you get a lozenge.
+- Eight to fifteen stations is plenty. The surface is smooth between them.
+- \`curve([[x, y], …])\` for a section that is not a rectangle, a circle or an
+  oval. \`roundedRect\` and \`ellipse\` cover more cases than you would expect,
+  and they are cheaper and more reliable.
+- **To hollow a lofted shape, build a second, smaller loft and subtract it** —
+  offset each section inwards by the wall thickness. \`shell\` on a lofted
+  surface is the sort of thing OpenCascade declines.
+- Where two lofted pieces meet, let one *overlap* the other by a few
+  millimetres rather than having their faces touch. Coincident faces are what
+  booleans handle worst.
+
 ## Text
 
 - The letter height is the height of a **capital**, in millimetres.

@@ -560,3 +560,146 @@ describe("the sandbox, from inside a script", () => {
     );
   });
 });
+
+/*
+ * ---------------------------------------------------------------------------
+ * Freeform: curves through points, and skinning through sections (M3)
+ * ---------------------------------------------------------------------------
+ */
+
+describe("a smooth curve through points", () => {
+  it("encloses what the points enclose", () => {
+    // A hand-drawn blob, 80 mm across. The spline bulges slightly outside the
+    // polygon through the same points, so the area is a little more than the
+    // shoelace figure — which is what "smooth through" means.
+    const points = "[[-40,0],[-20,18],[20,22],[40,0],[20,-16],[-20,-14]]";
+    const volume = volumeOf(`return curve(${points}).extrude(5);`);
+    expect(volume).toBeGreaterThan(2300 * 5);
+    expect(volume).toBeLessThan(3000 * 5);
+    expect(sizeOf(`return curve(${points}).extrude(5);`)[0]).toBeCloseTo(80, 1);
+  });
+
+  it("approaches a circle as points are added to it", () => {
+    // The test that says it really is interpolating rather than joining the
+    // dots: four points undershoot a 40 mm circle by about 9%, sixteen by less
+    // than a tenth of a percent.
+    const ring = (n: number): string => {
+      const points = Array.from({ length: n }, (_, i) => {
+        const t = (2 * Math.PI * i) / n;
+        return `[${(20 * Math.cos(t)).toFixed(6)},${(20 * Math.sin(t)).toFixed(6)}]`;
+      });
+      return `return curve([${points.join(",")}]).extrude(1);`;
+    };
+    const exact = Math.PI * 400;
+    const four = volumeOf(ring(4));
+    const sixteen = volumeOf(ring(16));
+    // Measured: four points undershoot by 9.3%, sixteen by 0.15%. Both are
+    // *under*, which is what interpolating a convex outline does — the spline
+    // cuts the corner between widely-spaced points.
+    expect(four).toBeLessThan(exact * 0.95);
+    expect(Math.abs(sixteen - exact) / exact).toBeLessThan(0.002);
+    expect(sixteen).toBeLessThan(exact);
+  });
+
+  it("is closed, so it can be extruded at all", () => {
+    expect(volumeOf("return curve([[0,0],[10,0],[10,10]]).extrude(2);")).toBeGreaterThan(0);
+  });
+
+  it("refuses too few points, and points that are not pairs", () => {
+    expect(refusalFrom("return curve([[0,0],[10,0]]).extrude(1);").message).toMatch(/at least 3 points/i);
+    expect(refusalFrom("return curve([[0,0],[10,0],[1,2,3]]).extrude(1);").message).toMatch(
+      /point 3 of the curve/i,
+    );
+    expect(refusalFrom('return curve("round").extrude(1);').message).toMatch(/at least 3 points/i);
+  });
+});
+
+describe("skinning through sections", () => {
+  it("runs the stations along whichever axis it is told", () => {
+    // The same two 20 x 10 sections, 50 apart. The section's own x and y mean
+    // the other two directions in order, so the part comes out oriented
+    // differently on each axis — and holds the same material either way.
+    const src = (axis: string) =>
+      `return loft([{profile: rect(20, 10), at: 0}, {profile: rect(20, 10), at: 50}], {axis: "${axis}"});`;
+    expect(sizeOf(src("X"))).toEqual([expect.closeTo(50, 4), expect.closeTo(20, 4), expect.closeTo(10, 4)]);
+    expect(sizeOf(src("Y"))).toEqual([expect.closeTo(20, 4), expect.closeTo(50, 4), expect.closeTo(10, 4)]);
+    expect(sizeOf(src("Z"))).toEqual([expect.closeTo(20, 4), expect.closeTo(10, 4), expect.closeTo(50, 4)]);
+    for (const axis of ["X", "Y", "Z"]) {
+      expect(volumeOf(src(axis))).toBeCloseTo(20 * 10 * 50, 3);
+    }
+  });
+
+  it("defaults to stacking in Z, as it always did", () => {
+    expect(
+      volumeOf("return loft([{ profile: circle(40), at: 0 }, { profile: circle(40), at: 30 }]);"),
+    ).toBeCloseTo(Math.PI * 400 * 30, 1);
+    // `z` still works as the name of a station, so designs written before the
+    // axis existed still build.
+    expect(
+      volumeOf("return loft([{ profile: circle(40), z: 0 }, { profile: circle(40), z: 30 }]);"),
+    ).toBeCloseTo(Math.PI * 400 * 30, 1);
+  });
+
+  it("offsets a section within its own plane, making the shape asymmetric", () => {
+    /*
+     * The gap D76 named. A last is not a solid of revolution: its stations do
+     * not share a centreline, and without this there is no way to say so.
+     */
+    const src =
+      'return loft([{profile: rect(20, 10), at: 0}, {profile: rect(20, 10), at: 50, offset: [15, 0]}], {axis: "X"});';
+    // Shifting the far section 15 mm across widens the part's Y extent to 35.
+    expect(sizeOf(src)[1]).toBeCloseTo(35, 3);
+    // And it is genuinely lopsided: more material on one side of y = 0.
+    const [min, max] = runDesignScript(src).shape.boundingBox.bounds;
+    expect(Math.abs(min[1])).not.toBeCloseTo(Math.abs(max[1]), 1);
+  });
+
+  it("scales and turns a section, so one outline can serve as several", () => {
+    const tapered = volumeOf(
+      "return loft([{ profile: rect(40, 40), at: 0 }, { profile: rect(40, 40), at: 30, scale: 0.5 }]);",
+    );
+    // A square frustum from 40 to 20 over 30, by the prismatoid rule.
+    expect(tapered).toBeCloseTo(((1600 + 400 + Math.sqrt(1600 * 400)) * 30) / 3, 0);
+
+    // A square turned 45° between its ends is a twisted prism: same footprint
+    // at each end, more material through the middle than a straight loft.
+    const twisted = volumeOf(
+      "return loft([{ profile: rect(40, 40), at: 0 }, { profile: rect(40, 40), at: 30, turn: 45 }]);",
+    );
+    expect(twisted).toBeGreaterThan(0);
+    expect(twisted).toBeLessThan(40 * 40 * 30);
+  });
+
+  it("blends through many stations, which is what a freeform shape needs", () => {
+    // Eleven sections of varying width, as a sole's stations would be.
+    const stations = Array.from({ length: 11 }, (_, i) => {
+      const t = i / 10;
+      const width = 20 + 30 * Math.sin(Math.PI * t);
+      return `{ profile: rect(${width.toFixed(3)}, 10), at: ${(t * 100).toFixed(1)} }`;
+    });
+    const source = `return loft([${stations.join(",")}], { axis: "X" });`;
+    expect(volumeOf(source)).toBeGreaterThan(0);
+    expect(sizeOf(source)[0]).toBeCloseTo(100, 2);
+    // The widest station is in the middle, not at an end.
+    expect(sizeOf(source)[1]).toBeCloseTo(50, 1);
+  });
+
+  it("refuses two sections at the same station, which has no thickness to skin", () => {
+    expect(
+      refusalFrom(
+        "return loft([{ profile: circle(10), at: 5 }, { profile: circle(20), at: 5 }]);",
+      ).message,
+    ).toMatch(/same place along Z/i);
+  });
+
+  it("refuses a section with no profile, naming which", () => {
+    expect(
+      refusalFrom("return loft([{ profile: circle(10), at: 0 }, { at: 10 }]);").message,
+    ).toMatch(/section 2 of the loft has no profile/i);
+  });
+
+  it("caps the number of sections", () => {
+    const many = Array.from({ length: 80 }, (_, i) => `{profile: circle(10), at: ${i}}`).join(",");
+    expect(refusalFrom(`return loft([${many}]);`).message).toMatch(/limit is 60/);
+  });
+});

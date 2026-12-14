@@ -103,6 +103,18 @@ const SKETCHES: ApiGroup = {
       example: "path(0, 0).lineTo(40, 0).arcTo(40, 20, 6).lineTo(0, 20).close()",
     },
     {
+      name: "curve",
+      signature: "curve([[x, y], [x, y], …])",
+      summary:
+        "A smooth closed outline passing through the points given. This is how " +
+        "freeform shapes are described — a shoe sole, the waist of a grip, the " +
+        "cross-section of anything that is not a rectangle or a circle. The curve is " +
+        "exact, not a many-sided polygon, so lofting and filleting still work on it. " +
+        "Ten or twenty points is usually plenty; the outline is interpolated " +
+        "smoothly between them and closed smoothly at the ends.",
+      example: "curve([[-40, 0], [-20, 18], [20, 22], [40, 0], [20, -16], [-20, -14]])",
+    },
+    {
       name: "textSketch",
       signature: "textSketch(text, letterHeight, font)",
       summary:
@@ -198,12 +210,25 @@ const FROM_SKETCHES: ApiGroup = {
     },
     {
       name: "loft",
-      signature: "loft([{ profile, z }, …], options?)",
+      signature: "loft([{ profile, at, offset?, scale?, turn? }, …], options?)",
       summary:
-        "Make a solid by blending between sketches stacked at different heights. Two " +
-        "or more sections, lowest first. Options: `{ ruled: true }` joins them with " +
-        "straight sides instead of a smooth curve.",
-      example: "loft([{ profile: circle(40), z: 0 }, { profile: rect(20, 20), z: 30 }])",
+        "Skin a solid through a series of cross-sections — **the main tool for a " +
+        "freeform shape that has to stay editable**. Each section is a sketch and a " +
+        "station: `at` is how far along the axis it sits. `offset: [a, b]` shifts it " +
+        "within its own plane, which is what makes a shape asymmetric; `scale` resizes " +
+        "it; `turn` rotates it. Options: `{ axis: \"X\" }` runs the stations along X " +
+        "instead of Z — for a shoe, heel to toe — and `{ ruled: true }` joins the " +
+        "sections with straight sides instead of a smooth surface.",
+      example:
+        'loft([{ profile: circle(20), at: 0 }, { profile: curve(toeOutline), at: 120, offset: [0, 4] }], { axis: "X" })',
+    },
+    {
+      name: "loft.axis",
+      signature: 'loft(…, { axis: "X" | "Y" | "Z" })',
+      summary:
+        "Which way the stations march. The section's own x and y then mean the other " +
+        'two directions in order: along "X" a section\'s x is the part\'s width (Y) and ' +
+        "its y is the part's height (Z). Defaults to \"Z\".",
     },
   ],
 };

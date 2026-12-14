@@ -28,6 +28,7 @@ import {
   draw,
   drawCircle,
   drawEllipse,
+  drawPointsInterpolation,
   drawPolysides,
   drawRectangle,
   drawRoundedRectangle,
@@ -421,11 +422,16 @@ const AXES: Record<AxisName, Point> = {
   Z: [0, 0, 1],
 };
 
-function axisVector(axis: unknown): Point {
+/** An axis name, checked and normalised to upper case. */
+function axisName(axis: unknown): AxisName {
   if (typeof axis === "string" && axis.toUpperCase() in AXES) {
-    return AXES[axis.toUpperCase() as AxisName];
+    return axis.toUpperCase() as AxisName;
   }
   refuse(`An axis must be "X", "Y" or "Z"; got ${describeValue(axis)}.`);
+}
+
+function axisVector(axis: unknown): Point {
+  return AXES[axisName(axis)];
 }
 
 const PLANES = ["XY", "YZ", "XZ"] as const;
@@ -850,6 +856,45 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
     path: (x: number, y: number): PathPen =>
       new PathPen(draw([number(x, "start x"), number(y, "start y")])),
 
+    /*
+     * A smooth closed outline through a list of points.
+     *
+     * The one function that makes a freeform shape statable at all. A shoe sole,
+     * a hull station, the waist of a grip — none of them is a rectangle or a
+     * circle or a polygon, and all of them are naturally described as "the
+     * outline passes through here, here and here". replicad interpolates a
+     * B-spline through the points and closes it smoothly, so the result is an
+     * exact curve rather than a many-sided polygon, and everything downstream —
+     * lofting, filleting, shelling — still works on it.
+     */
+    curve: (points: unknown): Sketch => {
+      if (!Array.isArray(points) || points.length < CURVE_MIN_POINTS) {
+        refuse(
+          `curve needs at least ${CURVE_MIN_POINTS} points, as [[x, y], [x, y], …]; ` +
+            `got ${describeValue(points)}.`,
+        );
+      }
+      if (points.length > CURVE_MAX_POINTS) {
+        refuse(
+          `curve was given ${points.length} points; the limit is ${CURVE_MAX_POINTS}. ` +
+            "A smooth curve needs far fewer than that — ten or twenty is usually plenty.",
+        );
+      }
+      const read = points.map((point, index): [number, number] => {
+        if (!Array.isArray(point) || point.length !== 2) {
+          refuse(`Point ${index + 1} of the curve is not an [x, y] pair.`);
+        }
+        return [number(point[0], `point ${index + 1} x`), number(point[1], `point ${index + 1} y`)];
+      });
+      return new Sketch(
+        guard(
+          () => withArea(drawPointsInterpolation(read, undefined, { closeShape: true }), "draw a curve"),
+          "draw a curve through those points",
+          "Points that double back on each other make a curve that crosses itself.",
+        ),
+      );
+    },
+
     textSketch: (text: unknown, letterHeight: number, font: unknown = "sans"): Sketch => {
       if (typeof text !== "string") refuse(`textSketch needs a string; got ${describeValue(text)}.`);
       if (typeof font !== "string") refuse(`A font is "sans" or "rounded"; got ${describeValue(font)}.`);
@@ -858,36 +903,8 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
     },
 
     // --- loft ---
-    loft: (sections: unknown, options: { ruled?: boolean } = {}): Solid => {
-      if (!Array.isArray(sections) || sections.length < 2) {
-        refuse("loft needs at least two sections, as [{ profile, z }, { profile, z }].");
-      }
-      const sketches = sections.map((section, index) => {
-        const entry = section as { profile?: unknown; z?: unknown };
-        if (!entry || !(entry.profile instanceof Sketch)) {
-          refuse(`Section ${index + 1} of the loft has no profile sketch.`);
-        }
-        return copy(drawingOf(entry.profile)).sketchOnPlane(
-          "XY",
-          number(entry.z ?? 0, `section ${index + 1} z`),
-        );
-      });
-      const [first, ...rest] = sketches;
-      return new Solid(
-        asSolid(
-          guard(
-            () =>
-              (first as { loftWith: (o: unknown[], c: unknown) => unknown }).loftWith(rest, {
-                ruled: options.ruled === true,
-              }),
-            "loft between the sections",
-            "Sections must be at different heights, and blending between very different " +
-              "outlines can fail.",
-          ),
-          "loft",
-        ),
-      );
-    },
+    loft: (sections: unknown, options: { ruled?: boolean; axis?: AxisName } = {}): Solid =>
+      loftSections(sections, options),
 
     // --- patterns ---
     repeat: (solid: unknown, count: number, x: number, y = 0, z = 0): Solid => {
@@ -920,6 +937,131 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
   };
 
   return api;
+}
+
+/* ------------------------------------------------------------------ *
+ * Lofting
+ * ------------------------------------------------------------------ */
+
+/**
+ * Which plane a section lies in, for each axis the sections can march along.
+ *
+ * replicad names a plane by the two axes that span it, and the drawing's own
+ * (x, y) maps onto them in that order. So a shape lofted along X has its
+ * sections in "YZ", where the section's x is the part's width and its y is the
+ * part's height — which is how anyone would draw a cross-section anyway.
+ */
+const SECTION_PLANE: Record<AxisName, PlaneName> = {
+  X: "YZ",
+  Y: "XZ",
+  Z: "XY",
+};
+
+/** One station of a loft, as a script describes it. */
+interface SectionInput {
+  profile?: unknown;
+  /** Where along the axis it sits. `z` is accepted as an alias for a Z loft. */
+  at?: unknown;
+  z?: unknown;
+  /** Shift within the section's own plane — what makes a shape asymmetric. */
+  offset?: unknown;
+  /** Uniform scale of the profile. */
+  scale?: unknown;
+  /** Rotation of the profile within its plane, in degrees. */
+  turn?: unknown;
+}
+
+const LOFT_MAX_SECTIONS = 60;
+
+/**
+ * Skin a solid through a series of cross-sections.
+ *
+ * This is the oldest trick in freeform design and still the best one for a shape
+ * that has to stay editable: draw the stations, skin them, and every station is
+ * a function of the part's parameters. Shoe lasts and boat hulls have been drawn
+ * this way for a century, and OpenCascade's answer is an exact B-spline surface
+ * — so the result fillets, shells and takes booleans like any other solid.
+ *
+ * Three things this does that the first version could not, each of which was a
+ * named gap between here and a shoe (D76):
+ *
+ *  - **Any axis.** Sections can march along X or Y, not only stack up in Z. A
+ *    shoe's stations run heel to toe.
+ *  - **An offset per section.** Each station can be shifted within its own
+ *    plane, which is what makes a shape asymmetric — a last is not a solid of
+ *    revolution and its stations do not share a centreline.
+ *  - **A scale and a turn per section**, so one drawn outline can serve as every
+ *    station at a different size.
+ */
+function loftSections(
+  sections: unknown,
+  options: { ruled?: boolean; axis?: AxisName } = {},
+): Solid {
+  if (!Array.isArray(sections) || sections.length < 2) {
+    refuse("loft needs at least two sections, as [{ profile, at }, { profile, at }].");
+  }
+  if (sections.length > LOFT_MAX_SECTIONS) {
+    refuse(
+      `loft was given ${sections.length} sections; the limit is ${LOFT_MAX_SECTIONS}. ` +
+        "Skinning is smooth between stations, so a dozen is usually more than enough.",
+    );
+  }
+
+  const axis = options.axis === undefined ? "Z" : (axisName(options.axis) as AxisName);
+  const plane = SECTION_PLANE[axis];
+
+  const positions: number[] = [];
+  const sketches = sections.map((section, index) => {
+    const entry = (section ?? {}) as SectionInput;
+    const which = `Section ${index + 1} of the loft`;
+    if (!(entry.profile instanceof Sketch)) {
+      refuse(`${which} has no profile sketch. Each section is { profile, at }.`);
+    }
+
+    const at = number(entry.at ?? entry.z ?? 0, `${which}'s position along ${axis}`);
+    positions.push(at);
+
+    let drawing = copy(drawingOf(entry.profile));
+    if (entry.scale !== undefined) {
+      drawing = drawing.scale(positive(entry.scale, `${which}'s scale`));
+    }
+    if (entry.turn !== undefined) {
+      drawing = drawing.rotate(number(entry.turn, `${which}'s turn`));
+    }
+    if (entry.offset !== undefined) {
+      const [a, b] = readPoint(entry.offset, `${which}'s offset`);
+      drawing = drawing.translate(a, b);
+    }
+    return drawing.sketchOnPlane(plane, at);
+  });
+
+  // Two sections at the same station have no distance to skin across, and
+  // OpenCascade's complaint about it is not one anybody could act on.
+  const sorted = [...positions].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) {
+    if (Math.abs(sorted[i] - sorted[i - 1]) < 1e-6) {
+      refuse(
+        `Two loft sections sit at the same place along ${axis} (${sorted[i]}). ` +
+          "Each section needs its own station.",
+      );
+    }
+  }
+
+  const [first, ...rest] = sketches;
+  return new Solid(
+    asSolid(
+      guard(
+        () =>
+          (first as { loftWith: (o: unknown[], c: unknown) => unknown }).loftWith(rest, {
+            ruled: options.ruled === true,
+          }),
+        "loft between the sections",
+        "Blending between very differently-shaped outlines can fail; try sections that " +
+          "are more alike, or add one in between.",
+      ),
+      "loft",
+    ),
+  );
 }
 
 /** A pen for outlines that are not all straight lines. */
@@ -996,6 +1138,17 @@ function wholeCount(count: unknown, what: string): number {
  * eventually kill (D70), but a clear refusal is better than a dead worker.
  */
 const MAX_REPEAT = 100;
+
+/**
+ * How many points a curve may be drawn through.
+ *
+ * Three is the fewest that encloses anything. The ceiling is generous: a smooth
+ * interpolation needs far fewer points than a polygon would, so anything past a
+ * few dozen is a sign that someone is approximating a curve by hand rather than
+ * describing it.
+ */
+const CURVE_MIN_POINTS = 3;
+const CURVE_MAX_POINTS = 400;
 const MAX_NOTES = 20;
 const MAX_NOTE_CHARACTERS = 500;
 
