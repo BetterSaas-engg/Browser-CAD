@@ -1,117 +1,97 @@
 /*
- * No real API calls anywhere in this file.
+ * No real API calls anywhere in this file, and no kernel either.
  *
- * The endpoint handler takes its `callModel` as a dependency and the client
- * takes its `fetch`, so both halves are driven with fakes. If a test here ever
- * needs a key to pass, something has been wired wrong.
+ * The endpoint handler takes its `callModel` as a dependency, the client takes
+ * its `fetch`, and — new with the script lane — it takes `tryScript` too, so the
+ * "does this build?" step is a fake here as well. If a test in this file ever
+ * needs a key or an OpenCascade instance to pass, something has been wired
+ * wrong. The worked example *is* built for real, in `example.kernel.test.ts`.
  */
 import { describe, expect, it, vi } from "vitest";
-import { catalog } from "../shapes/shapeLibrary";
 import { SYMBOLS } from "../shapes/symbols";
-import { DESIGN_VERSION, itemsOf } from "../design";
-import { validateDesign } from "../designFile";
-import {
-  AI_EXCLUDED_SHAPES,
-  EXAMPLE_ANSWER,
-  EXAMPLE_DESCRIPTION,
-  buildInstructions,
-  shapesForAi,
-} from "./instructions";
-import { readAnswer } from "./aiAnswer";
-import { dropForeignParams, generateDesign } from "./generateDesign";
+import { DESIGN_VERSION, isScriptDesign } from "../design";
+import { API_GROUPS, SCRIPT_CONVENTIONS } from "../script/apiDocs";
+import { MAX_SCRIPT_CHARACTERS } from "../script/sandbox";
+import { EXAMPLE_DESCRIPTION, EXAMPLE_SCRIPT, buildInstructions } from "./instructions";
+import { readScriptAnswer } from "./aiAnswer";
+import { generateDesign } from "./generateDesign";
+import type { ScriptTrial } from "./generateDesign";
 import { DEFAULT_MODEL, buildPrompt, handleGenerate } from "./aiEndpoint.node";
 import type { CallModelArgs, GenerateDeps } from "./aiEndpoint.node";
 import { GENERATE_PATH, MAX_DESCRIPTION_CHARACTERS } from "./aiTypes";
 
-const CATALOG = catalog();
+/** A script that would build, as far as anything in this file can tell. */
+const GOOD_SCRIPT = "return box(40, 30, 20);";
 
-/** A design the real validator accepts, as Claude would return it. */
-const GOOD_DESIGN = {
-  version: DESIGN_VERSION,
-  items: [
-    {
-      shapeId: "box",
-      params: { width: 60, depth: 20, height: 8 },
-      position: { x: 0, y: 0, z: 0 },
-      rotationZ: 0,
-      operation: "add",
-    },
-    {
-      shapeId: "cylinder",
-      params: { diameter: 4, height: 20 },
-      position: { x: -24, y: 0, z: -5 },
-      rotationZ: 0,
-      operation: "cut",
-    },
-  ],
-};
+/** A reply in the shape the instructions ask for: prose, then a fenced script. */
+const answer = (script = GOOD_SCRIPT, note = "Assumed 2 mm walls."): string =>
+  `${note}\n\n\`\`\`js\n${script}\n\`\`\`\n`;
 
-/** A design the validator refuses: the cylinder has no height. */
-const BAD_DESIGN = {
-  version: DESIGN_VERSION,
-  items: [
-    {
-      shapeId: "cylinder",
-      params: { diameter: 10 },
-      position: { x: 0, y: 0, z: 0 },
-      rotationZ: 0,
-      operation: "add",
-    },
-  ],
-};
-
-const answer = (design: unknown, assumptions = "Assumed a 2 mm deep hole.") =>
-  JSON.stringify({ design, assumptions });
-
-/** A fetch that returns whatever the queue says, one reply per call. */
-function fakeFetch(replies: { status?: number; body: unknown }[]) {
+/** A fake endpoint that hands back a queued series of replies. */
+function fakeFetch(replies: { body?: unknown; status?: number; throws?: unknown }[]): {
+  impl: typeof fetch;
+  calls: unknown[];
+} {
   const calls: unknown[] = [];
-  const impl = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+  let index = 0;
+  const impl = (async (_url: unknown, init?: RequestInit) => {
     calls.push(JSON.parse(String(init?.body)));
-    const reply = replies.shift();
-    if (!reply) throw new Error("fakeFetch ran out of replies");
+    const reply = replies[index++] ?? { body: { error: "no reply queued" }, status: 500 };
+    if (reply.throws) throw reply.throws;
     return {
       ok: (reply.status ?? 200) < 400,
       status: reply.status ?? 200,
       json: async () => reply.body,
     } as Response;
-  });
-  return { impl: impl as unknown as typeof fetch, calls };
+  }) as unknown as typeof fetch;
+  return { impl, calls };
 }
 
-const run = (description: string, replies: { status?: number; body: unknown }[], isDev = true) => {
+/** A script trial that accepts everything. */
+const alwaysBuilds: ScriptTrial = async () => ({ ok: true });
+
+/** A script trial that refuses, with a reason, a set number of times. */
+function failsTimes(times: number, problem: string): ScriptTrial & { seen: string[] } {
+  const seen: string[] = [];
+  let left = times;
+  const trial = (async (source: string) => {
+    seen.push(source);
+    if (left-- > 0) return { ok: false as const, problem };
+    return { ok: true as const };
+  }) as ScriptTrial & { seen: string[] };
+  trial.seen = seen;
+  return trial;
+}
+
+/** Run a generation against queued replies. */
+async function run(
+  description: string,
+  replies: Parameters<typeof fakeFetch>[0],
+  isDev = true,
+  tryScript: ScriptTrial = alwaysBuilds,
+) {
   const { impl, calls } = fakeFetch(replies);
-  return generateDesign({ description, catalog: CATALOG, isDev, fetchImpl: impl }).then((outcome) => ({
-    outcome,
-    calls,
-  }));
-};
+  const outcome = await generateDesign({ description, isDev, tryScript, fetchImpl: impl });
+  return { outcome, calls };
+}
 
-describe("the instructions, generated from the libraries", () => {
-  const instructions = buildInstructions({ catalog: CATALOG, symbols: SYMBOLS });
+describe("the instructions, generated from the API's own documentation", () => {
+  const instructions = buildInstructions({ symbols: SYMBOLS });
 
-  it("names every shape the AI may use, with its id", () => {
-    for (const shape of shapesForAi(CATALOG)) {
-      expect(instructions).toContain(`"shapeId": "${shape.id}"`);
-      expect(instructions).toContain(shape.label);
+  it("states every function the API actually provides", () => {
+    // The whole point of generating these: a function added to the API reaches
+    // the model without anyone remembering to update a prompt, and one that was
+    // never implemented cannot be advertised.
+    for (const group of API_GROUPS) {
+      for (const entry of group.entries) {
+        expect(instructions, entry.name).toContain(entry.signature);
+      }
     }
   });
 
-  it("states every parameter and its limits", () => {
-    for (const shape of shapesForAi(CATALOG)) {
-      for (const spec of shape.params) {
-        expect(instructions).toContain(`\`${spec.key}\``);
-        if (spec.kind === "number") {
-          // The actual numbers, not a hand-written approximation of them.
-          expect(instructions).toContain(`${spec.min} to ${spec.max}`);
-        }
-        if (spec.kind === "choice") {
-          for (const option of spec.options) expect(instructions).toContain(`"${option.value}"`);
-        }
-        if (spec.kind === "text") {
-          expect(instructions).toContain(`1 to ${spec.maxLength} characters`);
-        }
-      }
+  it("states every convention", () => {
+    for (const line of SCRIPT_CONVENTIONS) {
+      expect(instructions).toContain(line);
     }
   });
 
@@ -122,489 +102,310 @@ describe("the instructions, generated from the libraries", () => {
     }
   });
 
-  it("leaves Outline out, and says so", () => {
-    expect(AI_EXCLUDED_SHAPES).toEqual(["outline"]);
-    expect(shapesForAi(CATALOG).map((s) => s.id)).not.toContain("outline");
-    // Not merely absent — named as forbidden, so the model does not invent it
-    // from the word "outline" appearing in a description.
-    expect(instructions).toContain("must NOT use");
-    expect(instructions).toContain("`outline`");
-    // And none of its parameters leak in as something to fill.
-    expect(instructions).not.toContain("`size`");
+  it("says what a script may not do, and what it must return", () => {
+    expect(instructions).toMatch(/must\s+`?return`?\s+one solid/i);
+    expect(instructions).toMatch(/import/);
+    expect(instructions).toMatch(/refused before it runs/);
+    expect(instructions).toContain(MAX_SCRIPT_CHARACTERS.toLocaleString());
   });
 
-  it("covers the text rules and the conventions", () => {
-    expect(instructions).toContain("capital letter");
-    expect(instructions).toContain("× ÷");
-    for (const font of ["sans", "rounded"]) expect(instructions).toContain(`"${font}"`);
-    expect(instructions).toContain("Millimetres throughout");
-    expect(instructions).toContain("Z is up");
-    expect(instructions).toContain('first item must be `"add"`');
-    expect(instructions).toContain("lowest point is z = 0");
-    expect(instructions).toContain("H − D");
-    expect(instructions).toContain("centred on their position");
+  it("asks for a fenced block with the prose outside it", () => {
+    expect(instructions).toMatch(/```js code block/);
+    expect(instructions).toMatch(/outside/);
   });
 
-  it("grows when a shape is added, so nothing has to be remembered", () => {
-    const fewer = buildInstructions({ catalog: CATALOG.slice(0, 2), symbols: SYMBOLS });
-    expect(instructions.length).toBeGreaterThan(fewer.length);
+  it("carries the advice that stops the common failures", () => {
+    // Each of these is a real failure mode: a 3D fillet that will not take, a
+    // hole cut out of a solid when the sketch would have done, an engraving at
+    // the wrong height.
+    expect(instructions).toMatch(/smaller than half the thinnest wall/);
+    expect(instructions).toMatch(/Cut holes in the sketch/);
+    expect(instructions).toMatch(/H - D/);
   });
 
-  it("refuses to build instructions with no usable shapes", () => {
-    expect(() => buildInstructions({ catalog: [], symbols: SYMBOLS })).toThrow(/No shapes/);
+  it("grows when the API does, so nothing has to be remembered", () => {
+    const withExtra = buildInstructions({
+      symbols: [...SYMBOLS, { character: "☀", label: "Sun", outline: { loops: [] }, capHeightRatio: 1, baselineRatio: 0 }],
+    });
+    expect(withExtra.length).toBeGreaterThan(instructions.length);
+    expect(withExtra).toContain("☀");
+  });
+
+  it("does not describe the old JSON format any more", () => {
+    // D74 replaced it. Leaving stale format talk in a prompt is how a model ends
+    // up producing a mixture of the two.
+    expect(instructions).not.toMatch(/"shapeId"/);
+    expect(instructions).not.toMatch(/"items"/);
+    expect(instructions).not.toMatch(/rotationZ/);
   });
 });
 
-/*
- * There is no schema any more (D66). What replaced it is the worked example and
- * the per-shape key lists in the instructions, so that is what gets tested — and
- * the one thing an example must never be is wrong.
- */
 describe("the worked example in the instructions", () => {
-  it("is itself a design the real validator accepts", () => {
-    // The whole point. An example that does not load teaches the wrong format,
-    // and no amount of careful wording around it would survive that.
-    const checked = validateDesign(EXAMPLE_ANSWER.design, CATALOG);
-    expect(checked.ok).toBe(true);
-  });
+  const instructions = buildInstructions({ symbols: SYMBOLS });
 
-  it("survives dropForeignParams untouched, so it models the rule it teaches", () => {
-    const { notes } = dropForeignParams(EXAMPLE_ANSWER.design, CATALOG);
-    expect(notes).toEqual([]);
-  });
-
-  it("uses only parameters its shapes actually declare", () => {
-    for (const item of EXAMPLE_ANSWER.design.items) {
-      const shape = shapesForAi(CATALOG).find((entry) => entry.id === item.shapeId);
-      expect(shape, `example uses unknown shape ${item.shapeId}`).toBeDefined();
-      expect(Object.keys(item.params).sort()).toEqual(shape!.params.map((p) => p.key).sort());
-    }
-  });
-
-  it("appears in the instructions, with its description and a real note", () => {
-    const instructions = buildInstructions({ catalog: CATALOG, symbols: SYMBOLS });
+  it("appears in full, with the description it answers", () => {
     expect(instructions).toContain(EXAMPLE_DESCRIPTION);
-    expect(instructions).toContain(JSON.stringify(EXAMPLE_ANSWER, null, 2));
-    // Not a placeholder: the note is read by a person and two real replies came
-    // back with `"assumptions": "x"` under the old schema.
-    expect(EXAMPLE_ANSWER.assumptions.length).toBeGreaterThan(40);
+    expect(instructions).toContain(EXAMPLE_SCRIPT.trim());
   });
 
-  it("demonstrates the two placement rules that need demonstrating", () => {
-    // Items share a `params` type across shapes, so each key reads as optional.
-    const [plate, text, hole] = EXAMPLE_ANSWER.design.items.map(
-      (item) => item as unknown as { params: Record<string, number>; position: { z: number } },
+  it("reads back as a valid answer through the real reader", () => {
+    // An example that could not itself be parsed would be teaching a format the
+    // reader rejects.
+    const parsed = readScriptAnswer(`Some prose.\n\n\`\`\`js\n${EXAMPLE_SCRIPT}\`\`\``);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.answer.source.trim()).toBe(EXAMPLE_SCRIPT.trim());
+  });
+
+  it("passes the checks a generated script has to pass", () => {
+    expect(EXAMPLE_SCRIPT.length).toBeLessThan(MAX_SCRIPT_CHARACTERS);
+    expect(EXAMPLE_SCRIPT).not.toMatch(/\bimport\b/);
+    expect(EXAMPLE_SCRIPT).toMatch(/return /);
+  });
+
+  it("demonstrates the things worth demonstrating", () => {
+    // A parameter, a hole cut in the sketch, an engraving at H − D, a selector,
+    // and a note. Each is something the model otherwise gets wrong.
+    expect(EXAMPLE_SCRIPT).toMatch(/param\(/);
+    expect(EXAMPLE_SCRIPT).toMatch(/\.cut\(circle\(/);
+    expect(EXAMPLE_SCRIPT).toMatch(/thickness - engraving/);
+    expect(EXAMPLE_SCRIPT).toMatch(/fillet\(.*e => e\./);
+    expect(EXAMPLE_SCRIPT).toMatch(/note\("/);
+  });
+
+  it("uses only functions the API documents", () => {
+    // Every call in the example has to exist. A plausible-looking invention in
+    // the one example the model is shown would be copied straight back.
+    const called = [...EXAMPLE_SCRIPT.matchAll(/(?:^|[^.\w])([a-z][a-zA-Z]*)\s*\(/g)].map((m) => m[1]);
+    const documented = new Set(
+      API_GROUPS.flatMap((group) => group.entries.map((entry) => entry.name.split(".").pop() ?? "")),
     );
-    // Engraving sits at z = H − D.
-    expect(text.position.z).toBe(plate.params.height - text.params.depth);
-    // A through hole is taller than the plate and starts below it.
-    expect(hole.params.height).toBeGreaterThan(plate.params.height);
-    expect(hole.position.z).toBeLessThan(0);
-  });
-
-  it("asks for bare JSON, since nothing enforces the format now", () => {
-    const instructions = buildInstructions({ catalog: CATALOG, symbols: SYMBOLS });
-    expect(instructions).toContain("one JSON object and nothing else");
-    expect(instructions).toContain("no code fence");
-    // Both halves of the failure that killed the schema, stated explicitly.
-    expect(instructions).toContain("Leaving out one of the shape's own parameters");
-    expect(instructions).toContain("Adding a parameter from a different shape");
-    expect(instructions).toContain("Do not pad");
-  });
-});
-
-describe("reading the envelope", () => {
-  it("passes the assumptions note through", () => {
-    const read = readAnswer(answer(GOOD_DESIGN, "Assumed 2 mm."));
-    expect(read.ok).toBe(true);
-    if (!read.ok) return;
-    expect(read.answer.assumptions).toBe("Assumed 2 mm.");
-  });
-
-  it("refuses something that is not JSON, or not a design", () => {
-    expect(readAnswer("sorry, I can't").ok).toBe(false);
-    expect(readAnswer("[1,2,3]").ok).toBe(false);
-    expect(readAnswer('{"assumptions":"x"}').ok).toBe(false);
-  });
-
-  it("tolerates a missing note rather than failing over it", () => {
-    // The note is nice to have; the design is the point.
-    const read = readAnswer(JSON.stringify({ design: GOOD_DESIGN }));
-    expect(read.ok).toBe(true);
-    if (!read.ok) return;
-    expect(read.answer.assumptions).toBe("");
-  });
-
-  /*
-   * Without a grammar forcing bare JSON (D66), the two things that actually turn
-   * up are a code fence and a sentence of preamble. Spending the single retry on
-   * a stray "Here you go:" would be absurd, so both are read rather than
-   * refused. Anything genuinely malformed still fails.
-   */
-  it("reads a fenced code block", () => {
-    for (const fence of ["```json\n", "```\n"]) {
-      const read = readAnswer(`${fence}${answer(GOOD_DESIGN, "Assumed 2 mm.")}\n\`\`\``);
-      expect(read.ok, fence).toBe(true);
-      if (!read.ok) return;
-      expect(read.answer.assumptions).toBe("Assumed 2 mm.");
+    const languageBuiltins = new Set(["if", "for", "while", "return", "function", "catch", "switch"]);
+    for (const name of called) {
+      if (languageBuiltins.has(name)) continue;
+      expect(documented.has(name), `${name} is called in the example`).toBe(true);
     }
   });
+});
 
-  it("reads JSON with prose either side of it", () => {
-    const read = readAnswer(
-      `Here is the design you asked for:\n\n${answer(GOOD_DESIGN)}\n\nHope that helps!`,
-    );
-    expect(read.ok).toBe(true);
+describe("reading the reply", () => {
+  it("takes the script out of a fenced block and the prose from around it", () => {
+    const parsed = readScriptAnswer("I assumed 2 mm walls.\n\n```js\nreturn box(1, 1, 1);\n```");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.answer.source).toBe("return box(1, 1, 1);");
+    expect(parsed.answer.assumptions).toBe("I assumed 2 mm walls.");
   });
 
-  it("still refuses a reply that only looks like JSON", () => {
-    const read = readAnswer("Here you go: {design: not actually json}");
-    expect(read.ok).toBe(false);
-    if (read.ok) return;
-    // The message tells the model what to do differently, since it is what
-    // comes back on the retry.
-    expect(read.problem).toContain("no code fence");
+  it.each(["js", "javascript", "JavaScript", ""])("accepts a %s fence tag", (tag) => {
+    const parsed = readScriptAnswer(`\`\`\`${tag}\nreturn box(1, 1, 1);\n\`\`\``);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.answer.source).toBe("return box(1, 1, 1);");
   });
 
-  it("names the missing field, so the retry knows what to fix", () => {
-    const read = readAnswer('{"items":[]}');
-    expect(read.ok).toBe(false);
-    if (read.ok) return;
-    expect(read.problem).toContain('"design"');
+  it("collects prose from both sides of the fence", () => {
+    const parsed = readScriptAnswer("Before.\n```js\nreturn box(1,1,1);\n```\nAfter.");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.answer.assumptions).toContain("Before.");
+    expect(parsed.answer.assumptions).toContain("After.");
+  });
+
+  it("accepts a bare script with no fence at all", () => {
+    // Spending the retry on missing punctuation would be absurd.
+    const parsed = readScriptAnswer("const w = 40;\nreturn box(w, 10, 10);");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.answer.source).toContain("return box(w, 10, 10);");
+    expect(parsed.answer.assumptions).toBe("");
+  });
+
+  it("keeps the script's own formatting, which is part of its meaning", () => {
+    const script = "const w = 40;\n\n// a comment\nif (w > 10) {\n  return box(w, 1, 1);\n}\nreturn box(1,1,1);";
+    const parsed = readScriptAnswer(`\`\`\`js\n${script}\n\`\`\``);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.answer.source).toBe(script);
+  });
+
+  it("refuses a reply with no script in it, and says what to do", () => {
+    const parsed = readScriptAnswer("I am afraid I cannot design that for you.");
+    expect(parsed.ok).toBe(false);
+    if (parsed.ok) return;
+    expect(parsed.problem).toMatch(/no script/i);
+    expect(parsed.problem).toMatch(/```js/);
+  });
+
+  it("refuses an empty reply or an empty block", () => {
+    expect(readScriptAnswer("   ").ok).toBe(false);
+    expect(readScriptAnswer("```js\n\n```").ok).toBe(false);
   });
 });
 
-describe("a valid answer loads", () => {
-  it("returns the design and the assumptions, in one attempt", async () => {
-    const { outcome, calls } = await run("a name tag", [
-      { body: { text: answer(GOOD_DESIGN, "Assumed a 2 mm deep hole.") } },
-    ]);
+describe("a script that builds is loaded", () => {
+  it("returns a script design and the assumptions, in one attempt", async () => {
+    const { outcome, calls } = await run("a name tag", [{ body: { text: answer() } }]);
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     expect(outcome.attempts).toBe(1);
-    expect(outcome.assumptions).toBe("Assumed a 2 mm deep hole.");
-    expect(itemsOf(outcome.design)).toHaveLength(2);
-    expect(itemsOf(outcome.design)[0].shapeId).toBe("box");
+    expect(outcome.assumptions).toBe("Assumed 2 mm walls.");
+    expect(isScriptDesign(outcome.design)).toBe(true);
+    expect(outcome.design.script.source).toBe(GOOD_SCRIPT);
+    expect(outcome.design.version).toBe(DESIGN_VERSION);
+    // A fresh script declares its own parameters on the first run.
+    expect(outcome.design.script.params).toEqual({});
     expect(calls).toHaveLength(1);
   });
 
-  it("sends the generated instructions and schema, not a hand-written prompt", async () => {
-    const { calls } = await run("a name tag", [{ body: { text: answer(GOOD_DESIGN) } }]);
-    const sent = calls[0] as any;
+  it("sends the generated instructions, not a hand-written prompt", async () => {
+    const { calls } = await run("a name tag", [{ body: { text: answer() } }]);
+    const sent = calls[0] as { system: string; description: string };
     expect(sent.description).toBe("a name tag");
-    expect(sent.system).toBe(buildInstructions({ catalog: CATALOG, symbols: SYMBOLS }));
-    // No schema on the wire at all: the instructions are the only description
-    // of the format now (D66).
-    expect(sent.schema).toBeUndefined();
-    expect(sent.priorError).toBeUndefined();
+    expect(sent.system).toBe(buildInstructions({ symbols: SYMBOLS }));
+  });
+
+  it("asks the kernel whether the script builds, before handing it back", async () => {
+    // The point of the whole arrangement: nothing is applied until something
+    // has actually run it (D75).
+    const trial = failsTimes(0, "");
+    await run("a tag", [{ body: { text: answer() } }], true, trial);
+    expect(trial.seen).toEqual([GOOD_SCRIPT]);
+  });
+
+  it("refuses a script containing import without asking the kernel", async () => {
+    // The cheap local check first: no point spending a round trip on a script
+    // that is refused before it runs.
+    const trial = failsTimes(0, "");
+    const { outcome } = await run(
+      "a tag",
+      [
+        { body: { text: answer('const fs = await import("node:fs");\nreturn box(1,1,1);') } },
+        { body: { text: answer() } },
+      ],
+      true,
+      trial,
+    );
+    expect(outcome.ok).toBe(true);
+    // Only the second, clean script reached the kernel.
+    expect(trial.seen).toEqual([GOOD_SCRIPT]);
   });
 });
 
-/*
- * The failure that prompted this: the flat schema of D60 cannot say which
- * parameters belong to which shape, so the model filled a Cylinder with
- * plausible neighbours and the validator refused it twice over.
- */
-describe("parameters belonging to other shapes", () => {
-  /** A cylinder carrying three keys from three other shapes. */
-  const WITH_STRAYS = {
-    version: DESIGN_VERSION,
-    items: [
-      {
-        shapeId: "box",
-        params: { width: 60, depth: 20, height: 8 },
-        position: { x: 0, y: 0, z: 0 },
-        rotationZ: 0,
-        operation: "add",
-      },
-      {
-        shapeId: "cylinder",
-        params: { diameter: 4, height: 20, topDiameter: 0, holeDiameter: 4, letterHeight: 10 },
-        position: { x: -24, y: 0, z: -5 },
-        rotationZ: 0,
-        operation: "cut",
-      },
-    ],
-  };
+describe("one retry, carrying the kernel's exact reason", () => {
+  const BAD = "return box(40, 30, 10).fillet(8);";
+  const REASON =
+    "This script did not build a valid solid: the geometry is not valid — most often an " +
+    "outline that crosses itself.";
 
-  it("drops them and names every one in the assumptions note", async () => {
-    const { outcome, calls } = await run("a name tag", [
-      { body: { text: answer(WITH_STRAYS, "Assumed a 4 mm hole.") } },
-    ]);
+  it("retries exactly once and loads the corrected script", async () => {
+    const trial = failsTimes(1, REASON);
+    const { outcome, calls } = await run(
+      "a rounded plate",
+      [{ body: { text: answer(BAD) } }, { body: { text: answer(GOOD_SCRIPT) } }],
+      true,
+      trial,
+    );
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
-    // One attempt: no retry spent on something the app can simply ignore.
-    expect(outcome.attempts).toBe(1);
-    expect(calls).toHaveLength(1);
-    expect(outcome.assumptions).toBe(
-      "Assumed a 4 mm hole.\nItem 2 (cylinder): ignored topDiameter, holeDiameter, letterHeight",
-    );
-    // The real parameters survive untouched.
-    expect(itemsOf(outcome.design)[1].params).toEqual({ diameter: 4, height: 20 });
-  });
-
-  it("reports the drop even when the model wrote no note of its own", async () => {
-    const { outcome } = await run("a name tag", [
-      { body: { text: JSON.stringify({ design: WITH_STRAYS, assumptions: "" }) } },
-    ]);
-    expect(outcome.ok).toBe(true);
-    if (!outcome.ok) return;
-    // Never silent: the note is the whole justification for forgiving this.
-    expect(outcome.assumptions).toBe(
-      "Item 2 (cylinder): ignored topDiameter, holeDiameter, letterHeight",
-    );
-  });
-
-  it("is a pure function that leaves the original alone", () => {
-    const before = JSON.stringify(WITH_STRAYS);
-    const { design, notes } = dropForeignParams(WITH_STRAYS, CATALOG);
-    expect(JSON.stringify(WITH_STRAYS)).toBe(before);
-    expect(notes).toHaveLength(1);
-    expect((design as any).items[1].params).toEqual({ diameter: 4, height: 20 });
-  });
-
-  it("says nothing when there is nothing to drop", () => {
-    expect(dropForeignParams(GOOD_DESIGN, CATALOG).notes).toEqual([]);
-  });
-
-  it("passes anything oddly shaped straight to the validator", () => {
-    // Not its job to judge these — the validator has proper messages for them.
-    for (const odd of [null, 42, {}, { items: "no" }, { items: [null, 7] }]) {
-      expect(() => dropForeignParams(odd, CATALOG)).not.toThrow();
-    }
-    expect(dropForeignParams({ items: [{ shapeId: "nope", params: { x: 1 } }] }, CATALOG).notes)
-      .toEqual([]);
-  });
-
-  it("still fails a missing parameter — only strays are forgiven", async () => {
-    const missingHeight = {
-      version: DESIGN_VERSION,
-      items: [
-        {
-          shapeId: "cylinder",
-          // Its own `height` is absent; the strays cannot stand in for it.
-          params: { diameter: 4, topDiameter: 2, letterHeight: 10 },
-          position: { x: 0, y: 0, z: 0 },
-          rotationZ: 0,
-          operation: "add",
-        },
-      ],
-    };
-    const { outcome, calls } = await run("a peg", [
-      { body: { text: answer(missingHeight) } },
-      { body: { text: answer(missingHeight) } },
-    ]);
-    expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.problem).toContain("Cylinder is missing Height");
-    expect(outcome.problem).toContain("has not been touched");
+    expect(outcome.attempts).toBe(2);
+    expect(outcome.design.script.source).toBe(GOOD_SCRIPT);
     expect(calls).toHaveLength(2);
   });
 
-  it("still fails an out-of-range parameter", async () => {
-    const tooBig = {
-      version: DESIGN_VERSION,
-      items: [
-        {
-          shapeId: "cylinder",
-          params: { diameter: 9_000, height: 20, holeDiameter: 3 },
-          position: { x: 0, y: 0, z: 0 },
-          rotationZ: 0,
-          operation: "add",
-        },
-      ],
-    };
-    const { outcome } = await run("a peg", [
-      { body: { text: answer(tooBig) } },
-      { body: { text: answer(tooBig) } },
+  it("sends the kernel's message verbatim, not a paraphrase", async () => {
+    // A paraphrase would be a second chance to be wrong about what was wrong.
+    const { calls } = await run(
+      "a rounded plate",
+      [{ body: { text: answer(BAD) } }, { body: { text: answer(GOOD_SCRIPT) } }],
+      true,
+      failsTimes(1, REASON),
+    );
+    const retry = calls[1] as { priorError: string; priorAnswer: string };
+    expect(retry.priorError).toBe(REASON);
+    // And the script that produced it, so the line numbers line up.
+    expect(retry.priorAnswer).toBe(BAD);
+  });
+
+  it("puts that reason into the prompt the endpoint builds", () => {
+    const prompt = buildPrompt({
+      description: "a rounded plate",
+      system: "…",
+      priorError: REASON,
+      priorAnswer: BAD,
+    });
+    expect(prompt).toContain(REASON);
+    expect(prompt).toContain(BAD);
+    expect(prompt).toMatch(/Fix that specific problem/);
+  });
+
+  it("does not retry a transport failure, which a geometry error cannot fix", async () => {
+    const { outcome, calls } = await run("a tag", [{ body: { error: "Rate limited" }, status: 429 }]);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.attempts).toBe(1);
+    expect(outcome.problem).toBe("Rate limited");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("two failures give up visibly", () => {
+  it("reports the second reason and leaves the design alone", async () => {
+    const { outcome, calls } = await run(
+      "something impossible",
+      [{ body: { text: answer("return box(1,1,1).fillet(99);") } }, { body: { text: answer("return box(1,1,1).fillet(98);") } }],
+      true,
+      failsTimes(2, "Could not round the edges of a solid."),
+    );
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.attempts).toBe(2);
+    expect(outcome.problem).toMatch(/did not build, twice/i);
+    expect(outcome.problem).toMatch(/Could not round the edges/);
+    expect(outcome.problem).toMatch(/has not been touched/);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("gives up the same way on two unreadable replies", async () => {
+    const { outcome } = await run("a tag", [
+      { body: { text: "I cannot help with that." } },
+      { body: { text: "Still no." } },
     ]);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
-    expect(outcome.problem).toContain("Diameter");
-  });
-
-  it("tells the model the exact keys each shape takes", () => {
-    const instructions = buildInstructions({ catalog: CATALOG, symbols: SYMBOLS });
-    for (const shape of shapesForAi(CATALOG)) {
-      const keys = shape.params.map((spec) => `\`${spec.key}\``).join(", ");
-      expect(instructions).toContain(
-        `holds exactly these ${shape.params.length} keys and no others: ${keys}.`,
-      );
-    }
-    expect(instructions).toContain("Parameter names are not shared between shapes");
+    expect(outcome.problem).toMatch(/no script/i);
   });
 });
 
 describe("the raw replies, for diagnosing a failure", () => {
   it("keeps every attempt, with the reason each was rejected", async () => {
-    const { outcome } = await run("a peg", [
-      { body: { text: answer(BAD_DESIGN) } },
-      { body: { text: answer(BAD_DESIGN) } },
-    ]);
+    const { outcome } = await run(
+      "a tag",
+      [{ body: { text: answer("return box(1,1,1).fillet(99);") } }, { body: { text: answer() } }],
+      true,
+      failsTimes(1, "Could not round the edges of a solid."),
+    );
     expect(outcome.transcript).toHaveLength(2);
-    expect(outcome.transcript[0].attempt).toBe(1);
-    expect(outcome.transcript[0].raw).toContain("cylinder");
-    expect(outcome.transcript[0].problem).toContain("missing Height");
-    expect(outcome.transcript[1].attempt).toBe(2);
-  });
-
-  it("keeps the accepted attempt too, with no problem recorded", async () => {
-    const { outcome } = await run("a name tag", [{ body: { text: answer(GOOD_DESIGN) } }]);
-    expect(outcome.transcript).toHaveLength(1);
-    expect(outcome.transcript[0].problem).toBeUndefined();
+    expect(outcome.transcript[0].problem).toMatch(/round the edges/);
+    expect(outcome.transcript[0].raw).toContain("fillet(99)");
+    expect(outcome.transcript[1].problem).toBeUndefined();
   });
 
   it("records a transport failure without a reply to show", async () => {
-    const failing = vi.fn(async () => {
-      throw new Error("connection refused");
-    }) as unknown as typeof fetch;
-    const outcome = await generateDesign({
-      description: "a peg",
-      catalog: CATALOG,
-      isDev: true,
-      fetchImpl: failing,
-    });
+    const { outcome } = await run("a tag", [{ throws: new TypeError("Failed to fetch") }]);
     expect(outcome.transcript).toHaveLength(1);
     expect(outcome.transcript[0].raw).toBe("");
-    expect(outcome.transcript[0].problem).toContain("dev server");
+    expect(outcome.transcript[0].problem).toMatch(/Could not reach the dev server/);
   });
 
   it("never carries the key, a header, or anything but the reply text", async () => {
-    /*
-     * The endpoint returns `{text}` and nothing else, so there is structurally
-     * nothing to leak — this pins that, because the details section is now
-     * shown to the user and would be the one place a leak would surface.
-     */
-    const { outcome } = await run("a peg", [
-      { body: { text: answer(BAD_DESIGN) } },
-      {
-        status: 401,
-        body: { error: "The Anthropic API rejected the key in .env.local.", reason: "no-key" },
-      },
-    ]);
-    const dump = JSON.stringify(outcome.transcript);
-    expect(dump).not.toMatch(/sk-ant-/);
-    expect(dump).not.toContain("x-api-key");
-    expect(dump).not.toContain("authorization");
-    expect(dump).not.toContain("ANTHROPIC_API_KEY");
-  });
-});
-
-describe("one retry, carrying the validator's exact error", () => {
-  /*
-   * The design below is wrong in a way only the real validator catches: a
-   * cylinder with no `height`. The schema would have refused it too, but a
-   * model can still produce one if the API declines the schema or truncates —
-   * which is the case this retry exists for.
-   */
-  const MISSING_PARAM = {
-    version: DESIGN_VERSION,
-    items: [
-      {
-        shapeId: "cylinder",
-        params: { diameter: 10 },
-        position: { x: 0, y: 0, z: 0 },
-        rotationZ: 0,
-        operation: "add",
-      },
-    ],
-  };
-
-  it("retries exactly once and loads the corrected design", async () => {
-    const { outcome, calls } = await run("a peg", [
-      { body: { text: answer(MISSING_PARAM) } },
-      { body: { text: answer(GOOD_DESIGN, "Assumed 8 mm thick.") } },
-    ]);
-
-    expect(outcome.ok).toBe(true);
-    if (!outcome.ok) return;
-    expect(outcome.attempts).toBe(2);
-    expect(outcome.assumptions).toBe("Assumed 8 mm thick.");
-    // Exactly two calls: one try, one retry. Not three.
-    expect(calls).toHaveLength(2);
-  });
-
-  it("sends the validator's message verbatim, not a paraphrase", async () => {
-    const { calls } = await run("a peg", [
-      { body: { text: answer(MISSING_PARAM) } },
-      { body: { text: answer(GOOD_DESIGN) } },
-    ]);
-
-    const retry = calls[1] as any;
-    // The exact string designFile.ts produces for this mistake.
-    expect(retry.priorError).toBe("Item 1: Cylinder is missing Height.");
-    // And the JSON that caused it, so the model can see its own mistake.
-    expect(retry.priorAnswer).toContain('"shapeId": "cylinder"');
-    expect(retry.description).toBe("a peg");
-  });
-
-  it("puts that error into the prompt the endpoint builds", () => {
-    const prompt = buildPrompt({
-      description: "a peg",
-      system: "…",
-      priorError: "Item 1: Cylinder is missing Height.",
-      priorAnswer: '{"shapeId":"cylinder"}',
-    });
-    expect(prompt).toContain("a peg");
-    expect(prompt).toContain("Item 1: Cylinder is missing Height.");
-    expect(prompt).toContain("exactly as the validator reported it");
-    expect(prompt).toContain('{"shapeId":"cylinder"}');
-  });
-
-  it("does not retry a transport failure, which a validation error cannot fix", async () => {
-    const { outcome, calls } = await run("a peg", [
-      { status: 429, body: { error: "The API is rate-limiting this key.", reason: "rate-limited" } },
-    ]);
-    expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.problem).toMatch(/rate-limiting/);
-    expect(calls).toHaveLength(1);
-  });
-});
-
-describe("two invalid answers give up visibly", () => {
-  const BAD = {
-    version: DESIGN_VERSION,
-    items: [
-      {
-        shapeId: "box",
-        params: { width: 9000, depth: 20, height: 8 },
-        position: { x: 0, y: 0, z: 0 },
-        rotationZ: 0,
-        operation: "add",
-      },
-    ],
-  };
-
-  it("reports the second failure and leaves the design alone", async () => {
-    const { outcome, calls } = await run("a huge slab", [
-      { body: { text: answer(BAD) } },
-      { body: { text: answer(BAD) } },
-    ]);
-
-    expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.attempts).toBe(2);
-    expect(outcome.problem).toMatch(/twice/);
-    // Names the actual problem rather than just saying it failed.
-    expect(outcome.problem).toMatch(/outside the allowed/);
-    // And says plainly that nothing was touched, because that is the thing the
-    // user most needs to know at that moment.
-    expect(outcome.problem).toMatch(/has not been touched/);
-    expect(calls).toHaveLength(2);
-    // No design comes back at all, so there is nothing a caller could load.
-    expect("design" in outcome).toBe(false);
-  });
-
-  it("gives up the same way on two unreadable replies", async () => {
-    const { outcome, calls } = await run("a slab", [
-      { body: { text: "I'm sorry, I can't do that." } },
-      { body: { text: "Still no." } },
-    ]);
-    expect(outcome.ok).toBe(false);
-    if (outcome.ok) return;
-    expect(outcome.problem).toMatch(/could not be read, twice/);
-    expect(calls).toHaveLength(2);
+    // This panel is the one place a leak would be shown to a human, so it is
+    // the one place worth asserting about (D65).
+    const { outcome } = await run("a tag", [{ body: { text: answer() } }]);
+    const dump = JSON.stringify(outcome);
+    for (const secret of ["sk-ant-", "x-api-key", "authorization", "ANTHROPIC_API_KEY"]) {
+      expect(dump.toLowerCase()).not.toContain(secret.toLowerCase());
+    }
   });
 });
 
@@ -612,7 +413,7 @@ describe("the endpoint, with no network", () => {
   const deps = (over: Partial<GenerateDeps> = {}): GenerateDeps => ({
     apiKey: "sk-ant-test-not-a-real-key",
     model: DEFAULT_MODEL,
-    callModel: async () => answer(GOOD_DESIGN),
+    callModel: async () => answer(),
     ...over,
   });
 
@@ -638,13 +439,29 @@ describe("the endpoint, with no network", () => {
 
   it("never puts the key in the reply", async () => {
     const key = "sk-ant-secret-value-12345";
-    const result = await handleGenerate(body, deps({ apiKey: key, callModel: async () => { throw new Error("boom"); } }));
+    const result = await handleGenerate(
+      body,
+      deps({
+        apiKey: key,
+        callModel: async () => {
+          throw new Error("boom");
+        },
+      }),
+    );
     expect(JSON.stringify(result)).not.toContain(key);
   });
 
   it("passes the key to the model call and nowhere else", async () => {
     let seen: CallModelArgs | undefined;
-    await handleGenerate(body, deps({ callModel: async (args) => { seen = args; return answer(GOOD_DESIGN); } }));
+    await handleGenerate(
+      body,
+      deps({
+        callModel: async (args) => {
+          seen = args;
+          return answer();
+        },
+      }),
+    );
     expect(seen?.apiKey).toBe("sk-ant-test-not-a-real-key");
     expect(seen?.model).toBe(DEFAULT_MODEL);
   });
@@ -652,6 +469,7 @@ describe("the endpoint, with no network", () => {
   it("defaults to the current Sonnet", () => {
     // Pinned so a stale id cannot drift in unnoticed — a wrong model id fails
     // as a 404 on the first real request, which no mocked test would catch.
+    // Verified against the live API on 2026-12-14.
     expect(DEFAULT_MODEL).toBe("claude-sonnet-5-5");
   });
 
@@ -675,20 +493,17 @@ describe("the endpoint, with no network", () => {
   });
 
   it("caps an oversized reply rather than handing it on", async () => {
-    const result = await handleGenerate(
-      body,
-      deps({ callModel: async () => "x".repeat(70_000) }),
-    );
+    const result = await handleGenerate(body, deps({ callModel: async () => "x".repeat(70_000) }));
     expect(result.status).toBe(502);
     expect(result.body.reason).toBe("too-large");
   });
 
   it("passes a good reply straight through, unparsed", async () => {
-    const text = answer(GOOD_DESIGN);
+    const text = answer();
     const result = await handleGenerate(body, deps({ callModel: async () => text }));
     expect(result.status).toBe(200);
     // The endpoint does not know what a design is — it returns the raw text and
-    // lets the page's validator be the authority (D58).
+    // lets the page be the authority (D59).
     expect(result.body.text).toBe(text);
   });
 });
@@ -704,7 +519,6 @@ describe("dev mode only", () => {
   });
 
   it("explains a missing endpoint as a dev server that needs restarting", async () => {
-    const { impl } = fakeFetch([]);
     const notFound = vi.fn(async () => ({
       ok: false,
       status: 404,
@@ -712,12 +526,11 @@ describe("dev mode only", () => {
         throw new Error("not json");
       },
     })) as unknown as typeof fetch;
-    void impl;
 
     const outcome = await generateDesign({
       description: "a tag",
-      catalog: CATALOG,
       isDev: true,
+      tryScript: alwaysBuilds,
       fetchImpl: notFound,
     });
     expect(outcome.ok).toBe(false);
@@ -733,8 +546,8 @@ describe("dev mode only", () => {
 
     const outcome = await generateDesign({
       description: "a tag",
-      catalog: CATALOG,
       isDev: true,
+      tryScript: alwaysBuilds,
       fetchImpl: dead,
     });
     expect(outcome.ok).toBe(false);
@@ -747,10 +560,15 @@ describe("dev mode only", () => {
     const seen: (string | URL | Request)[] = [];
     const spy = vi.fn(async (url: string | URL | Request) => {
       seen.push(url);
-      return { ok: true, status: 200, json: async () => ({ text: answer(GOOD_DESIGN) }) } as Response;
+      return { ok: true, status: 200, json: async () => ({ text: answer() }) } as Response;
     }) as unknown as typeof fetch;
 
-    await generateDesign({ description: "a tag", catalog: CATALOG, isDev: true, fetchImpl: spy });
+    await generateDesign({
+      description: "a tag",
+      isDev: true,
+      tryScript: alwaysBuilds,
+      fetchImpl: spy,
+    });
     expect(seen[0]).toBe(GENERATE_PATH);
   });
 

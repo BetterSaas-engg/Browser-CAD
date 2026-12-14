@@ -1,88 +1,73 @@
 /**
  * Reading the model's reply, without trusting any of it.
  *
- * This file used to generate a JSON schema and constrain the answer to it.
- * Both attempts at that failed against the real API — the per-shape version was
- * refused outright as too large a grammar, and the flat version that replaced it
- * made some valid designs **unreachable**, because a compiled optional-property
- * grammar appears to admit keys only in declaration order. A Cylinder that had
- * written `diameter` could no longer write `height`. See D66.
+ * The reply used to be a JSON design, and before that a JSON design constrained
+ * by a generated schema — both attempts at the schema failed against the real
+ * API (D66), and the design itself is now a script (D74). So what comes back is
+ * a fenced block of JavaScript with whatever the model wanted to say around it.
  *
- * So the answer now arrives as ordinary JSON, described in the instructions and
- * shown there as a worked example, and this module reads it. The strict
- * validator in `designFile.ts` is the gate it was always going to be, and a
- * reply that will not parse spends the same single retry a rejected design does
- * (D62) — a parse failure is just another way of being wrong.
+ * A fence rather than JSON, which is the one deliberate choice here. A script is
+ * multi-line code full of quotes and braces, and asking a model to escape all of
+ * that inside a JSON string is asking for the failure mode where the geometry is
+ * right and the backslashes are wrong. Markdown fences are what models produce
+ * for code without being asked, so the format that needs no effort is the one
+ * least likely to be got wrong.
  *
- * Pure: a string in, a design and a note out. No DOM, no kernel.
+ * Pure: a string in, a script and a note out. No DOM, no kernel.
  */
 
-/** What a valid answer parses into, before the validator has had its say. */
-export interface AiAnswer {
-  design: unknown;
+/** What a valid answer parses into, before anything has tried to run it. */
+export interface AiScriptAnswer {
+  /** The script, exactly as it will be run. */
+  source: string;
+  /** What the model decided for the user, in prose. */
   assumptions: string;
 }
 
 /**
- * Find the JSON in a reply that may not be only JSON.
+ * A fenced code block, and whatever prose sat outside it.
  *
- * The instructions ask for bare JSON and nothing else. Without a grammar
- * enforcing that, the two things that actually turn up are a fenced code block
- * and a sentence of preamble, so both are handled rather than counted as
- * failures — spending a retry on a stray "Here you go:" would be absurd.
- *
- * Anything else is left alone for `JSON.parse` to reject, and its message is
- * what the model gets told.
+ * Deliberately tolerant about the fence: with or without a language tag, with
+ * or without trailing text. Spending the one retry on a stray "Here you go:"
+ * would be absurd — D66's conclusion about the JSON reader, and it applies here
+ * for the same reason.
  */
-function extractJson(text: string): string {
+const FENCE = /```(?:js|javascript|JS|JavaScript)?[ \t]*\r?\n([\s\S]*?)```/;
+
+export function readScriptAnswer(
+  text: string,
+): { ok: true; answer: AiScriptAnswer } | { ok: false; problem: string } {
   const trimmed = text.trim();
-
-  // A fenced block, with or without a language tag.
-  const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n?```$/.exec(trimmed);
-  if (fenced) return fenced[1].trim();
-
-  // Prose either side of an object: take the outermost braces. Not a parser —
-  // if the result is not valid JSON, `JSON.parse` says so in the usual way.
-  if (!trimmed.startsWith("{")) {
-    const first = trimmed.indexOf("{");
-    const last = trimmed.lastIndexOf("}");
-    if (first !== -1 && last > first) return trimmed.slice(first, last + 1);
+  if (trimmed === "") {
+    return { ok: false, problem: "The reply was empty." };
   }
 
-  return trimmed;
-}
-
-/**
- * Pull the answer apart.
- *
- * Checks the envelope only — that there is a `design` field at all — and hands
- * the design itself, untouched, to the validator. Anything about *what* a design
- * may contain is the validator's to say, so that there is one place it is said.
- */
-export function readAnswer(text: string): { ok: true; answer: AiAnswer } | { ok: false; problem: string } {
-  let value: unknown;
-  try {
-    value = JSON.parse(extractJson(text));
-  } catch (error) {
-    return {
-      ok: false,
-      problem:
-        `The reply was not valid JSON: ${error instanceof Error ? error.message : error} ` +
-        "Reply with the JSON object only — no explanation around it, no code fence.",
-    };
+  const fenced = FENCE.exec(trimmed);
+  if (fenced) {
+    const source = fenced[1].trim();
+    if (source === "") {
+      return { ok: false, problem: "The code block in the reply was empty." };
+    }
+    // Everything outside the fence is what the model had to say about it.
+    const assumptions = (trimmed.slice(0, fenced.index) + trimmed.slice(fenced.index + fenced[0].length))
+      .replace(/```/g, "")
+      .trim();
+    return { ok: true, answer: { source, assumptions } };
   }
 
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return { ok: false, problem: "The reply was not a JSON object." };
+  /*
+   * No fence. Accepted only when the whole reply is plainly the script itself —
+   * it has to return something, which every valid script does and no prose ever
+   * does. The alternative is refusing a perfectly good script over punctuation.
+   */
+  if (/(^|\n)\s*return\s/.test(trimmed)) {
+    return { ok: true, answer: { source: trimmed, assumptions: "" } };
   }
-  const record = value as Record<string, unknown>;
 
-  if (!("design" in record)) {
-    return {
-      ok: false,
-      problem: 'The reply had no "design" field. It must be {"design": …, "assumptions": "…"}.',
-    };
-  }
-  const assumptions = typeof record.assumptions === "string" ? record.assumptions : "";
-  return { ok: true, answer: { design: record.design, assumptions } };
+  return {
+    ok: false,
+    problem:
+      "The reply contained no script. Put the script in a ```js code block, and keep any " +
+      "explanation outside it.",
+  };
 }

@@ -9,7 +9,7 @@
 import { setOC } from "replicad";
 import initOpenCascade from "replicad-opencascadejs";
 import wasmUrl from "replicad-opencascadejs/wasm?url";
-import { buildDesign } from "./build";
+import { buildDesign, buildScriptShape } from "./build";
 import { designStl } from "./stl";
 import { catalog } from "../shapes/shapeLibrary";
 import { loadBundledFonts } from "../shapes/bundledFonts";
@@ -23,7 +23,15 @@ import type { DeclaredParam } from "../script/api";
 
 export type WorkerRequest =
   | { type: "build"; requestId: number; design: Design }
-  | { type: "exportStl"; design: Design };
+  | { type: "exportStl"; design: Design }
+  /**
+   * Does this script build? Asked before anything is applied.
+   *
+   * The page cannot answer it — only the worker has the kernel — and the answer
+   * is what lets a generated script be retried with the real reason it failed
+   * instead of being applied and breaking in front of the user (D75).
+   */
+  | { type: "tryScript"; requestId: number; source: string };
 
 /**
  * Why something did not happen.
@@ -51,6 +59,8 @@ export type WorkerResponse =
       notes?: string[];
     }
   | { type: "stl"; filename: string; bytes: ArrayBuffer }
+  /** The answer to `tryScript`. Never an error: not building is the answer. */
+  | { type: "scriptTried"; requestId: number; ok: boolean; problem?: string }
   | { type: "error"; kind: ErrorKind; message: string; stack?: string };
 
 /**
@@ -126,6 +136,28 @@ ctx.onmessage = async (event) => {
       case "exportStl": {
         const { filename, bytes } = await designStl(request.design);
         ctx.postMessage({ type: "stl", filename, bytes }, [bytes]);
+        break;
+      }
+      case "tryScript": {
+        /*
+         * A rehearsal. The shape is built — soundness checks and all, so this
+         * is exactly what a real build would do — and then thrown away.
+         *
+         * A failure is not an error here: "it does not build, and this is why"
+         * is the answer the caller asked for. So it is reported as a result,
+         * and only something genuinely unexpected goes to the error channel.
+         */
+        try {
+          buildScriptShape(request.source, {});
+          ctx.postMessage({ type: "scriptTried", requestId: request.requestId, ok: true });
+        } catch (error) {
+          ctx.postMessage({
+            type: "scriptTried",
+            requestId: request.requestId,
+            ok: false,
+            problem: error instanceof Error ? error.message : String(error),
+          });
+        }
         break;
       }
       default:

@@ -1,28 +1,40 @@
 /**
  * Asking for a design, and deciding whether to believe the answer.
  *
- * This runs in the page. It builds the instructions from the catalogue, posts
- * them to the dev-server endpoint, and runs whatever comes
- * back through `designFile.ts` — **unchanged, and exactly as strict as it is
- * for a file the user opened** (D58). A design the AI wrote gets no more
- * benefit of the doubt than one typed by hand.
+ * This runs in the page. It builds the instructions from the API's own
+ * documentation, posts them to the dev-server endpoint, and then — the part
+ * that changed with the script lane — **has the worker try the script before
+ * anything is applied**.
  *
- * On a validation failure it retries **once**, carrying the validator's own
- * message. Two failures is a visible error and the current design untouched.
+ * That is the whole shape of this module, and it is worth being clear about
+ * why. When the answer was JSON (D58), `designFile.ts` could judge it here in
+ * the page, synchronously, and a rejection could be sent back for one retry
+ * (D62). A script cannot be judged that way: whether it works is only knowable
+ * by running it, and only the worker can run it. The choice was to apply it and
+ * let the build fail in front of the user, or to try it first. Trying it first
+ * means:
  *
- * No DOM: the caller does the talking. Vitest drives this with a fake fetch.
+ *  - the user's current design is never replaced by something broken, and
+ *  - the model gets told what actually went wrong — "a fillet radius must be
+ *    smaller than half the thinnest wall", "that selector matched no edges" —
+ *    which is a far better retry than any text-level check could produce.
+ *
+ * D62 said build errors get no retry, on the grounds that a kernel error needs a
+ * different design rather than a corrected field. That was right about JSON
+ * items and wrong about scripts: a fillet radius is exactly the sort of thing a
+ * model fixes on being told, and it is the most common way a generated script
+ * fails. See D75.
+ *
+ * No DOM: the caller does the talking, and passes in how to try a script.
+ * Vitest drives this with a fake fetch and a fake runner.
  */
-import { validateDesign } from "../designFile";
-import type { Design } from "../design";
-import type { ShapeCatalogEntry } from "../shapes/shapeLibrary";
+import { DESIGN_VERSION } from "../design";
+import type { ScriptDesign } from "../design";
 import { SYMBOLS } from "../shapes/symbols";
+import { checkSource } from "../script/sandbox";
 import { buildInstructions } from "./instructions";
-import { readAnswer } from "./aiAnswer";
-import {
-  GENERATE_PATH,
-  MAX_DESCRIPTION_CHARACTERS,
-  REQUEST_TIMEOUT_MS,
-} from "./aiTypes";
+import { readScriptAnswer } from "./aiAnswer";
+import { GENERATE_PATH, MAX_DESCRIPTION_CHARACTERS, REQUEST_TIMEOUT_MS } from "./aiTypes";
 import type { GenerateRequest, GenerateResponse } from "./aiTypes";
 
 /**
@@ -43,16 +55,18 @@ export interface AttemptRecord {
 export type GenerateOutcome =
   | {
       ok: true;
-      design: Design;
+      design: ScriptDesign;
       assumptions: string;
       attempts: number;
       transcript: AttemptRecord[];
     }
   | { ok: false; problem: string; attempts: number; transcript: AttemptRecord[] };
 
+/** Whether a script builds, as only the kernel can say. */
+export type ScriptTrial = (source: string) => Promise<{ ok: true } | { ok: false; problem: string }>;
+
 export interface GenerateOptions {
   description: string;
-  catalog: ShapeCatalogEntry[];
   /**
    * Whether the dev-server endpoint can exist at all.
    *
@@ -60,76 +74,12 @@ export interface GenerateOptions {
    * exercise both paths without a build.
    */
   isDev: boolean;
+  /** How to find out whether a script builds. The worker, in the real app. */
+  tryScript: ScriptTrial;
   /** Replaced in tests. Defaults to the real one. */
   fetchImpl?: typeof fetch;
   /** Called before each attempt, so the UI can say what is happening. */
   onAttempt?(attempt: number): void;
-}
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/**
- * Drop parameters that belong to some other shape, and say which.
- *
- * **A deliberate, visible exception to D29, and the only one.** It was added
- * when the flat schema of D60 was offering every shape's keys on every item, and
- * the model was filling in plausible-looking neighbours: a Cylinder arriving
- * with `topDiameter`, `holeDiameter` and `letterHeight` alongside its real
- * `diameter` and `height`. The validator refused it, correctly — and refusing
- * twice over parameters the app would simply ignore is a useless failure.
- *
- * The schema is gone (D66) and the instructions now state each shape's closed
- * key list, so this should rarely fire. It is kept because nothing stops a
- * free-writing model from adding a stray key, and because the cost of keeping it
- * is one pass over the items.
- *
- * So this runs at the AI boundary, before validation, and it does exactly one
- * thing: remove keys that are **not parameters of the shape the item names**.
- * It never adds a value, never changes one, and never touches anything else. A
- * missing parameter, an out-of-range number, a wrong type, an unknown shape,
- * a first item that cuts — all still fail, in the unchanged validator.
- *
- * **It is not silent repair.** Every dropped key is named in the assumptions
- * note the user reads, item by item, so a design that quietly lost a parameter
- * the user did ask for is visible rather than mysterious. That is the whole
- * difference between this and loosening the validator: the validator stays
- * strict for files and for hand editing (D29), and the one place something is
- * forgiven, it is also reported.
- *
- * Defensive throughout: anything not shaped as expected is passed through
- * untouched for the validator to complain about properly.
- */
-export function dropForeignParams(
-  design: unknown,
-  catalog: ShapeCatalogEntry[],
-): { design: unknown; notes: string[] } {
-  if (!isPlainObject(design) || !Array.isArray(design.items)) return { design, notes: [] };
-
-  const notes: string[] = [];
-  const items = design.items.map((item, index) => {
-    if (!isPlainObject(item) || typeof item.shapeId !== "string" || !isPlainObject(item.params)) {
-      return item;
-    }
-    const shape = catalog.find((entry) => entry.id === item.shapeId);
-    if (!shape) return item;
-
-    const allowed = new Set(shape.params.map((spec) => spec.key));
-    const dropped = Object.keys(item.params).filter((key) => !allowed.has(key));
-    if (dropped.length === 0) return item;
-
-    const params: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(item.params)) {
-      if (allowed.has(key)) params[key] = value;
-    }
-    // Numbered as the validator numbers items, so a note and an error about the
-    // same item can be read together.
-    notes.push(`Item ${index + 1} (${shape.id}): ignored ${dropped.join(", ")}`);
-    return { ...item, params };
-  });
-
-  // A copy: the raw reply is kept for the details section and must not change.
-  return { design: { ...design, items }, notes };
 }
 
 /** One round trip to the endpoint. Network and HTTP shape only — no judgement. */
@@ -192,16 +142,16 @@ async function askOnce(
 }
 
 /**
- * Ask for a design, validate it, and retry once if it was wrong.
+ * Ask for a design, try it, and retry once if it did not build.
  *
- * Returns the design and the assumptions note, or the reason it could not be
+ * Returns the script and the assumptions note, or the reason it could not be
  * had. It never partially applies anything — the caller holds the current
  * design and only replaces it on success.
  */
 export async function generateDesign({
   description,
-  catalog,
   isDev,
+  tryScript,
   fetchImpl = fetch,
   onAttempt,
 }: GenerateOptions): Promise<GenerateOutcome> {
@@ -229,64 +179,63 @@ export async function generateDesign({
     };
   }
 
-  const system = buildInstructions({ catalog, symbols: SYMBOLS });
+  const system = buildInstructions({ symbols: SYMBOLS });
 
   let priorError: string | undefined;
   let priorAnswer: string | undefined;
   /** Every attempt, for the page's details section. */
   const transcript: AttemptRecord[] = [];
 
-  // Two attempts at most: the first, and one retry carrying the exact
-  // validation error. A third would mostly buy a third variation on the same
-  // misunderstanding, and each one costs the user real money and real time.
+  // Two attempts at most: the first, and one retry carrying the exact reason
+  // the script did not build. A third would mostly buy a third variation on the
+  // same misunderstanding, and each one costs real money and real seconds.
   for (let attempt = 1; attempt <= 2; attempt++) {
     onAttempt?.(attempt);
 
     const reply = await askOnce({ description, system, priorError, priorAnswer }, fetchImpl);
     if (!reply.ok) {
-      // A transport or API failure is not something a retry with a validation
+      // A transport or API failure is not something a retry with a geometry
       // error would fix, so it stops here.
       transcript.push({ attempt, raw: "", problem: reply.problem });
       return { ok: false, attempts: attempt, transcript, problem: reply.problem };
     }
 
-    const envelope = readAnswer(reply.text);
+    const envelope = readScriptAnswer(reply.text);
+
+    /** Why this attempt is no good, or null if it is fine. */
+    let problem: string | null = null;
     if (!envelope.ok) {
-      transcript.push({ attempt, raw: reply.text, problem: envelope.problem });
-      priorError = envelope.problem;
-      priorAnswer = reply.text.slice(0, 4_000);
-      if (attempt === 2) {
-        return {
-          ok: false,
-          attempts: attempt,
-          transcript,
-          problem: `The AI's reply could not be read, twice. ${envelope.problem}`,
-        };
+      problem = envelope.problem;
+    } else {
+      // The cheap local checks first — length, and the refusal of `import`.
+      // No point spending a kernel round trip on a script that cannot run.
+      problem = checkSource(envelope.answer.source);
+      if (problem === null) {
+        const trial = await tryScript(envelope.answer.source);
+        problem = trial.ok ? null : trial.problem;
       }
-      continue;
     }
 
-    // Parameters belonging to other shapes come off here, and are reported.
-    const pruned = dropForeignParams(envelope.answer.design, catalog);
-
-    // The existing validator, unchanged. Its message is what goes back.
-    const checked = validateDesign(pruned.design, catalog);
-    if (checked.ok) {
+    if (problem === null && envelope.ok) {
       transcript.push({ attempt, raw: reply.text });
-      // The note the model wrote, then what the app quietly could not use —
-      // in that order, because the first is about the design and the second is
-      // about the request that produced it.
-      const assumptions = [envelope.answer.assumptions.trim(), ...pruned.notes]
-        .filter((line) => line !== "")
-        .join("\n");
-      return { ok: true, design: checked.design, assumptions, attempts: attempt, transcript };
+      return {
+        ok: true,
+        design: {
+          version: DESIGN_VERSION,
+          script: { source: envelope.answer.source, params: {} },
+        },
+        assumptions: envelope.answer.assumptions.trim(),
+        attempts: attempt,
+        transcript,
+      };
     }
 
-    transcript.push({ attempt, raw: reply.text, problem: checked.problem });
-    priorError = checked.problem;
-    // The design as the validator saw it, so the item numbers and fields in the
-    // error line up with what the model is being shown.
-    priorAnswer = JSON.stringify(pruned.design, null, 2).slice(0, 4_000);
+    const why = problem ?? "The reply could not be read.";
+    transcript.push({ attempt, raw: reply.text, problem: why });
+    priorError = why;
+    // The script as it was tried, so the line numbers in the error line up with
+    // what the model is being shown.
+    priorAnswer = envelope.ok ? envelope.answer.source.slice(0, 6_000) : undefined;
 
     if (attempt === 2) {
       return {
@@ -294,8 +243,8 @@ export async function generateDesign({
         attempts: attempt,
         transcript,
         problem:
-          "The AI produced a design this app will not accept, twice. " +
-          `The second attempt failed with: ${checked.problem} ` +
+          "Claude's script did not build, twice. " +
+          `The second attempt failed with: ${why} ` +
           "Your current design has not been touched.",
       };
     }

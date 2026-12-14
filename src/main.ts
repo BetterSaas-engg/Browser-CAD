@@ -196,6 +196,56 @@ function clearWatchdog(): void {
 }
 
 /**
+ * Scripts the worker is currently trying, by request id.
+ *
+ * Only the kernel can say whether a script builds, and the AI needs that answer
+ * before anything is applied (D75). So the page asks and waits — which means
+ * keeping track of who is waiting, since a rehearsal and a build can be in
+ * flight at the same time.
+ */
+const pendingTrials = new Map<number, (result: { ok: true } | { ok: false; problem: string }) => void>();
+
+/** How long a rehearsal gets before it is written off. */
+const TRY_SCRIPT_TIMEOUT_MS = 30_000;
+
+/**
+ * Ask the worker whether a script builds.
+ *
+ * Never rejects: a script that does not build is an answer, not an exception,
+ * and so is a kernel that has stopped responding. The caller gets a reason
+ * either way and decides what to do with it.
+ */
+function tryScript(source: string): Promise<{ ok: true } | { ok: false; problem: string }> {
+  return new Promise((resolve) => {
+    const requestId = nextRequestId++;
+    let settled = false;
+    const finish = (result: { ok: true } | { ok: false; problem: string }): void => {
+      if (settled) return;
+      settled = true;
+      pendingTrials.delete(requestId);
+      clearTimeout(timer);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      // A script that never finishes hangs the worker; the rehearsal is exactly
+      // where that is most likely, since nobody has looked at this code before.
+      finish({
+        ok: false,
+        problem:
+          `The script was still running after ${Math.round(TRY_SCRIPT_TIMEOUT_MS / 1000)} seconds, ` +
+          "so it was stopped. It may contain a loop that never ends, or ask for far more " +
+          "geometry than a part needs.",
+      });
+      restartWorker();
+    }, TRY_SCRIPT_TIMEOUT_MS);
+
+    pendingTrials.set(requestId, finish);
+    worker.postMessage({ type: "tryScript", requestId, source } satisfies WorkerRequest);
+  });
+}
+
+/**
  * Expect an answer from the worker, and say something if it never comes.
  *
  * Every message from the worker disarms this, including an error — so a kernel
@@ -221,6 +271,11 @@ function expectAnswer(timeoutMs: number, onTimeout: () => void): void {
  */
 function restartWorker(): void {
   worker.terminate();
+  // Anything waiting on the worker it just killed will never hear back.
+  for (const settle of [...pendingTrials.values()]) {
+    settle({ ok: false, problem: "The kernel was restarted before this script could be checked." });
+  }
+  pendingTrials.clear();
   statusEl.textContent = "Restarting kernel…";
   delete statusEl.dataset.state;
   lastBuildSucceeded = false;
@@ -526,13 +581,13 @@ aiGenerateButton.addEventListener("click", async () => {
   try {
     const outcome = await generateDesign({
       description,
-      catalog: shapeCatalog,
       isDev: import.meta.env.DEV,
+      tryScript,
       onAttempt: (attempt) =>
         say(
           attempt === 1
             ? "Asking Claude…"
-            : "The first answer did not validate. Sending the error back for one retry…",
+            : "The first script did not build. Sending the reason back for one retry…",
           "working",
         ),
     });
@@ -558,7 +613,8 @@ aiGenerateButton.addEventListener("click", async () => {
 
     clearError();
     noteEl.textContent = `Loaded Claude's design${outcome.attempts > 1 ? " (on the retry)" : ""}`;
-    controls.replace(outcome.design);
+    // Claude writes scripts now (D74), so this may also be a change of lane.
+    applyDesign(outcome.design);
     say(
       outcome.assumptions === ""
         ? "Claude noted no assumptions."
@@ -602,6 +658,15 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
   const message = event.data;
   // Any answer at all means the kernel is alive, including a refusal.
   clearWatchdog();
+
+  // A rehearsal's answer belongs to whoever asked for it, and to nothing else
+  // on the page — no status line, no viewport, no export button.
+  if (message.type === "scriptTried") {
+    pendingTrials.get(message.requestId)?.(
+      message.ok ? { ok: true } : { ok: false, problem: message.problem ?? "It did not build." },
+    );
+    return;
+  }
 
   switch (message.type) {
     case "ready": {
