@@ -7,10 +7,13 @@ import { measureVolume } from "replicad";
 import type { Shape3D } from "replicad";
 import { shapeById } from "../shapes/shapeLibrary";
 import type { ParamValues } from "../shapes/shapeLibrary";
-import type { Design, DesignItem } from "../design";
+import { isScriptDesign } from "../design";
+import type { Design, DesignItem, ItemDesign } from "../design";
 import type { PartMesh } from "../mesh";
 import type { SizeMm } from "../printer";
 import { refuse } from "../refusal";
+import { runDesignScript } from "../script/run";
+import type { DeclaredParam } from "../script/api";
 import { assertShapeIsSound, findMeshProblem } from "./soundness";
 
 /**
@@ -47,6 +50,10 @@ export interface PartData {
    */
   sizeMm: SizeMm;
   mesh: PartMesh;
+  /** Parameters a script declared. Absent for a design built from items. */
+  declared?: DeclaredParam[];
+  /** Anything a script said with `note()`. Absent for a design built from items. */
+  notes?: string[];
 }
 
 /**
@@ -74,13 +81,51 @@ function placeItem(item: DesignItem, index: number): Shape3D {
 }
 
 /**
+ * Build whichever kind of design this is.
+ *
+ * The two lanes meet here and nowhere else: a script and a list of items are
+ * different ways of describing a part, and everything downstream — the
+ * re-seating, the soundness checks, the mesh, the STL — is the same for both.
+ */
+export function buildDesignShape(design: Design): Shape3D {
+  return isScriptDesign(design) ? buildScriptShape(design.script.source, design.script.params).shape : buildItemsShape(design);
+}
+
+/** What a script run produced, beyond the geometry. */
+export interface ScriptOutput {
+  shape: Shape3D;
+  declared: DeclaredParam[];
+  notes: string[];
+}
+
+/**
+ * Run a script and seat what it built, with the same checks an item design gets.
+ *
+ * A script is free to build its part wherever it likes in Z — it may well have
+ * cut material off the underside — so it is re-seated on z = 0 exactly as a
+ * combination of items is (D21), and checked for soundness the same way (D51).
+ * Nothing about a script's geometry is taken on trust.
+ */
+export function buildScriptShape(source: string, params: Record<string, number>): ScriptOutput {
+  const { shape, declared, notes } = runDesignScript(source, params);
+  assertShapeIsSound(shape, "This script");
+  return { shape: seatOnBed(shape), declared, notes };
+}
+
+/** Drop a shape so its lowest point rests on z = 0. */
+function seatOnBed(shape: Shape3D): Shape3D {
+  const lowestZ = shape.boundingBox.bounds[0][2];
+  return lowestZ === 0 ? shape : (shape.translate([0, 0, -lowestZ]) as Shape3D);
+}
+
+/**
  * Combine a design into a single solid.
  *
  * Items apply strictly in list order, each fused onto or subtracted from the
  * result so far, and the finished solid is dropped so its lowest point is on
  * z = 0 (D21).
  */
-export function buildDesignShape(design: Design): Shape3D {
+export function buildItemsShape(design: ItemDesign): Shape3D {
   const items = design.items;
   if (items.length === 0) {
     refuse("The design is empty. Add a shape to start.");
@@ -112,8 +157,7 @@ export function buildDesignShape(design: Design): Shape3D {
 
   // Re-seat on the bed. Items are positioned relative to each other; where the
   // combined result lands in Z is not something the user should have to manage.
-  const lowestZ = result.boundingBox.bounds[0][2];
-  const seated = lowestZ === 0 ? result : result.translate([0, 0, -lowestZ]);
+  const seated = seatOnBed(result);
 
   // And once more on the finished part. Every item can be a sound solid and the
   // combination still not be — a boolean between two valid shapes can leave a
@@ -124,7 +168,21 @@ export function buildDesignShape(design: Design): Shape3D {
 
 /** A whole design, ready for the viewport. */
 export function buildDesign(design: Design): PartData {
-  const shape = buildDesignShape(design);
+  let declared: DeclaredParam[] | undefined;
+  let notes: string[] | undefined;
+  let shape: Shape3D;
+
+  if (isScriptDesign(design)) {
+    const run = buildScriptShape(design.script.source, design.script.params);
+    shape = run.shape;
+    // Carried back so the sidebar can show the sliders the script asked for and
+    // whatever it had to say. Only a script produces these.
+    declared = run.declared;
+    notes = run.notes;
+  } else {
+    shape = buildItemsShape(design);
+  }
+
   const mesh = toPartMesh(shape);
 
   // The last check, on the actual triangles. Free here, because the mesh had to
@@ -138,5 +196,5 @@ export function buildDesign(design: Design): PartData {
     );
   }
 
-  return { volumeMm3: measureVolume(shape), sizeMm: sizeOf(shape), mesh };
+  return { volumeMm3: measureVolume(shape), sizeMm: sizeOf(shape), mesh, declared, notes };
 }

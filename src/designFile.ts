@@ -9,8 +9,9 @@
  * refused with a reason. Nothing is repaired, defaulted, or dropped on the way
  * in — a file that loses an item silently is worse than one that will not load.
  */
-import { DESIGN_VERSION, TRANSFORM_PARAMS } from "./design";
+import { DESIGN_VERSION, OLDEST_READABLE_VERSION, TRANSFORM_PARAMS } from "./design";
 import type { Design, DesignItem, Operation, Vec3 } from "./design";
+import { MAX_SCRIPT_CHARACTERS } from "./script/sandbox";
 import type {
   ChoiceParamSpec,
   NumberParamSpec,
@@ -229,23 +230,94 @@ function readItem(
 }
 
 /**
+ * Validate the script half of a design.
+ *
+ * Deliberately shallow: that the source is a string of a sane length, and that
+ * the stored parameter values are finite numbers. **Nothing here tries to judge
+ * the script itself.** Whether it parses, whether it returns a solid, whether
+ * that solid is sound — those are answered by running it, in the worker, where
+ * the sandbox and the kernel are (D71). A second opinion here could only ever
+ * be a worse one, and a validator that refused a script the runner would have
+ * accepted would be the most annoying kind of wrong.
+ */
+function readScript(raw: unknown): { script: { source: string; params: Record<string, number> } } | { problem: string } {
+  if (!isPlainObject(raw)) return { problem: `"script" must be an object with a "source".` };
+
+  const extra = unknownKeys(raw, ["source", "params"]);
+  if (extra.length) return { problem: `The script has unexpected fields: ${extra.join(", ")}.` };
+
+  if (typeof raw.source !== "string") return { problem: `The script's "source" must be a string.` };
+  if (raw.source.trim() === "") return { problem: "The script is empty, so there is nothing to build." };
+  if (raw.source.length > MAX_SCRIPT_CHARACTERS) {
+    return {
+      problem:
+        `The script is ${raw.source.length.toLocaleString()} characters, over the ` +
+        `${MAX_SCRIPT_CHARACTERS.toLocaleString()} a design allows.`,
+    };
+  }
+
+  // Absent is fine: a script that declares no parameters has none to store.
+  if (raw.params !== undefined && !isPlainObject(raw.params)) {
+    return { problem: `The script's "params" must be an object of numbers.` };
+  }
+  const params: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw.params ?? {})) {
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+      return { problem: `The script parameter "${key}" must be a number, but it is ${JSON.stringify(value)}.` };
+    }
+    params[key] = value;
+  }
+
+  return { script: { source: raw.source, params } };
+}
+
+/**
  * Check an unknown value really is a design this app can build, against the
  * live shape catalogue. Returns the design or the first thing wrong with it.
+ *
+ * A design holds **either** `items` or a `script`, never both and never
+ * neither, and the message says so rather than complaining about whichever one
+ * it happened to look for first.
  */
 export function validateDesign(value: unknown, catalog: ShapeCatalogEntry[]): LoadResult {
   if (!isPlainObject(value)) return fail("A design must be a JSON object.");
 
-  const extra = unknownKeys(value, ["version", "items"]);
+  const extra = unknownKeys(value, ["version", "items", "script"]);
   if (extra.length) return fail(`Unexpected fields at the top level: ${extra.join(", ")}.`);
 
   if (!("version" in value)) {
     return fail(`No "version" field. This app writes version ${DESIGN_VERSION}.`);
   }
-  if (value.version !== DESIGN_VERSION) {
+  const version = value.version;
+  if (typeof version !== "number" || version < OLDEST_READABLE_VERSION || version > DESIGN_VERSION) {
     return fail(
-      `This design is version ${JSON.stringify(value.version)}; ` +
-        `this app reads version ${DESIGN_VERSION}.`,
+      `This design is version ${JSON.stringify(version)}; ` +
+        `this app reads versions ${OLDEST_READABLE_VERSION} to ${DESIGN_VERSION}.`,
     );
+  }
+
+  const hasItems = "items" in value;
+  const hasScript = "script" in value;
+  if (hasItems && hasScript) {
+    return fail(`A design has either "items" or a "script", not both.`);
+  }
+  if (!hasItems && !hasScript) {
+    return fail(`A design needs either "items" or a "script".`);
+  }
+
+  if (hasScript) {
+    // Version 1 predates the script lane, so a file claiming both is either
+    // hand-written or from somewhere else, and its version number is wrong
+    // about what it contains.
+    if (version < DESIGN_VERSION) {
+      return fail(
+        `This design says version ${version}, but version ${version} has no scripts. ` +
+          `A design with a script is version ${DESIGN_VERSION}.`,
+      );
+    }
+    const result = readScript(value.script);
+    if ("problem" in result) return fail(result.problem);
+    return { ok: true, design: { version: DESIGN_VERSION, script: result.script } };
   }
 
   if (!Array.isArray(value.items)) return fail(`"items" must be an array.`);
@@ -262,6 +334,14 @@ export function validateDesign(value: unknown, catalog: ShapeCatalogEntry[]): Lo
     return fail("Item 1 is a Cut. The first item must be Add — there is nothing to cut from yet.");
   }
 
+  /*
+   * A version-1 file comes back as version 2.
+   *
+   * This is the upgrade D28 left room for, and it is as small as an upgrade can
+   * be: nothing about an item changed meaning between the versions, so the only
+   * difference is the number. Saving afterwards writes 2, which is correct —
+   * the file now says what this app means by it.
+   */
   return { ok: true, design: { version: DESIGN_VERSION, items } };
 }
 

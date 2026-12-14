@@ -4,14 +4,27 @@
  * worker, and arrives here as plain data.
  */
 import type { WorkerRequest, WorkerResponse } from "./kernel/worker";
-import type { Design } from "./design";
+import type { Design, ItemDesign, ScriptDesign } from "./design";
 import type { ShapeCatalogEntry } from "./shapes/shapeLibrary";
-import { defaultDesign } from "./design";
+import { defaultDesign, defaultScriptDesign, isScriptDesign } from "./design";
 import { bedAdvice, describeSize } from "./printer";
 import { autosave, parseDesign, restoreAutosave, serialiseDesign } from "./designFile";
 import { createViewport } from "./viewport/viewport";
 import { createDesignControls } from "./ui/designControls";
+import { createScriptControls } from "./ui/scriptControls";
+import type { DeclaredParamView } from "./ui/scriptControls";
+import { scriptFromItems } from "./script/fromItems";
 import { generateDesign } from "./ai/generateDesign";
+
+/*
+ * Tell the page's own watchdog that the app's JavaScript ran.
+ *
+ * The very first statement, before anything that could throw — including the
+ * element lookups below. Without it the watchdog in index.html speaks up after
+ * fifteen seconds, which is right when a module failed to load and wrong once
+ * we have got this far and can report properly for ourselves.
+ */
+(window as unknown as { __browserCadAlive?: boolean }).__browserCadAlive = true;
 
 function requireElement(selector: string): HTMLElement {
   const element = document.querySelector<HTMLElement>(selector);
@@ -31,6 +44,8 @@ const saveButton = requireElement("#design-save") as HTMLButtonElement;
 const fileInput = requireElement("#design-file") as HTMLInputElement;
 /** Export feedback, kept apart from the status line so the volume stays visible. */
 const noteEl = requireElement("#note");
+const shapesTab = requireElement("#lane-shapes") as HTMLButtonElement;
+const scriptTab = requireElement("#lane-script") as HTMLButtonElement;
 const aiDescription = requireElement("#ai-description") as HTMLTextAreaElement;
 const aiGenerateButton = requireElement("#ai-generate") as HTMLButtonElement;
 /** Progress, assumptions and refusals for the AI bar, kept out of #error. */
@@ -122,7 +137,10 @@ statusEl.textContent = "Loading kernel...";
 
 // Built before the kernel is requested, so a machine without WebGL says so
 // immediately instead of after a 23 MB download.
-let viewport;
+// Annotated rather than inferred: the worker's message handler is a function
+// declaration and so is hoisted above this assignment, which leaves TypeScript
+// unable to work the type out on its own.
+let viewport: ReturnType<typeof createViewport>;
 try {
   viewport = createViewport(viewportEl);
 } catch (error) {
@@ -130,16 +148,85 @@ try {
   throw error;
 }
 
-const worker = new Worker(new URL("./kernel/worker.ts", import.meta.url), {
-  type: "module",
-});
+/*
+ * How long the kernel gets, and what happens when it runs out.
+ *
+ * Three different waits, because three different things go wrong:
+ *
+ *  - **Loading.** 23 MB of WebAssembly, so a cold first load is genuinely slow.
+ *    Sixty seconds is past any honest load on this machine and well short of
+ *    waiting forever on a kernel that is never coming.
+ *  - **Building.** A heavy build — a long line of text, a large loft — takes a
+ *    few seconds. A script with `while (true)` in it takes the rest of the
+ *    afternoon, and JavaScript cannot interrupt itself, so the only way out is
+ *    for the page to terminate the worker (D70).
+ *  - **Exporting.** The same, but the export tessellates five times finer than
+ *    the display, so it is allowed considerably longer.
+ */
+const KERNEL_LOAD_TIMEOUT_MS = 60_000;
+const BUILD_TIMEOUT_MS = 30_000;
+const EXPORT_TIMEOUT_MS = 120_000;
 
-// Fires for worker-level failures (e.g. the module itself fails to parse or
-// load), which never reach our own onmessage error path.
-worker.onerror = (event) => {
-  event.preventDefault();
-  showError("Kernel worker crashed", event.message || "see console");
-};
+let worker = startWorker();
+/** True once the catalogue has arrived, so a restart does not rebuild the UI. */
+let kernelStarted = false;
+/** Armed whenever the worker owes us an answer. */
+let watchdog: ReturnType<typeof setTimeout> | undefined;
+
+function startWorker(): Worker {
+  const created = new Worker(new URL("./kernel/worker.ts", import.meta.url), {
+    type: "module",
+  });
+
+  // Fires for worker-level failures (e.g. the module itself fails to parse or
+  // load), which never reach our own onmessage error path.
+  created.onerror = (event) => {
+    event.preventDefault();
+    clearWatchdog();
+    showError("Kernel worker crashed", event.message || "see console");
+  };
+
+  created.onmessage = onWorkerMessage;
+  return created;
+}
+
+function clearWatchdog(): void {
+  clearTimeout(watchdog);
+  watchdog = undefined;
+}
+
+/**
+ * Expect an answer from the worker, and say something if it never comes.
+ *
+ * Every message from the worker disarms this, including an error — so a kernel
+ * that refuses a design promptly is not also accused of hanging.
+ */
+function expectAnswer(timeoutMs: number, onTimeout: () => void): void {
+  clearWatchdog();
+  watchdog = setTimeout(() => {
+    watchdog = undefined;
+    onTimeout();
+  }, timeoutMs);
+}
+
+/**
+ * Stop a worker that is not coming back, and start a fresh one.
+ *
+ * `terminate()` is the only thing that interrupts a runaway script: it stops
+ * the thread wherever it is, mid-loop. The replacement reloads the kernel from
+ * the browser's cache, which takes a few seconds, and deliberately does **not**
+ * rebuild afterwards — the design that hung the last one would hang this one
+ * too. The next edit starts a build, by which time the user has had a chance to
+ * change whatever it was.
+ */
+function restartWorker(): void {
+  worker.terminate();
+  statusEl.textContent = "Restarting kernel…";
+  delete statusEl.dataset.state;
+  lastBuildSucceeded = false;
+  exportButton.disabled = true;
+  worker = startWorker();
+}
 
 /**
  * Rebuilds are debounced, so several can be in flight at once and they are not
@@ -148,7 +235,28 @@ worker.onerror = (event) => {
  */
 let nextRequestId = 1;
 let newestShown = 0;
-let controls: ReturnType<typeof createDesignControls> | null = null;
+
+/**
+ * What the page needs of whichever sidebar is on screen.
+ *
+ * Two lanes, one slot: shapes assembled from the library, or a script. They
+ * share the viewport, the export, the autosave and the AI bar, and they have
+ * nothing else in common — so rather than one sidebar that can be in two moods,
+ * there are two sidebars and this is the handful of things the page asks of
+ * either (D73).
+ */
+interface LaneControls {
+  current(): Design | null;
+  replace(design: Design): void;
+  reset(): void;
+  notify(text: string): void;
+  destroy(): void;
+  /** Only the script lane has anything to show from a run. */
+  showRun?(declared: DeclaredParamView[], notes: string[]): void;
+}
+
+let controls: LaneControls | null = null;
+let lane: "shapes" | "script" = "shapes";
 let shapeCatalog: ShapeCatalogEntry[] = [];
 let formValid = true;
 /** Cleared when the kernel rejects a design, so export cannot run ahead of it. */
@@ -167,6 +275,18 @@ function requestBuild(design: Design): void {
   // refers to something the user still needs to read.
   if (errorEl.dataset.kind !== "notice") clearError();
   statusEl.textContent = "Building…";
+  expectAnswer(BUILD_TIMEOUT_MS, () => {
+    showError(
+      "The kernel stopped responding",
+      new Error(
+        `This design did not finish building within ${Math.round(BUILD_TIMEOUT_MS / 1000)} seconds, ` +
+          "so the kernel was stopped and restarted. A script with a loop that never ends " +
+          "does this, and so does one asking for far more geometry than a part needs. " +
+          "Nothing was lost — change the design and it will build again.",
+      ),
+    );
+    restartWorker();
+  });
   worker.postMessage({
     type: "build",
     requestId: nextRequestId++,
@@ -205,6 +325,114 @@ function onDesignChanged(design: Design): void {
 
   requestBuild(design);
 }
+
+/**
+ * Put the right sidebar on screen for the kind of design this is, and show it.
+ *
+ * Swapping the whole sidebar rather than reconfiguring one: the two lanes share
+ * no controls at all, and a component that can be in two modes is where the
+ * bugs of the kind "the item list still says Box" come from (D52 found one of
+ * those the hard way).
+ */
+function openLane(design: Design): void {
+  controls?.destroy();
+  controlsEl.replaceChildren();
+
+  if (isScriptDesign(design)) {
+    const script = createScriptControls(controlsEl, {
+      initialDesign: design,
+      onChange: onDesignChanged,
+      onValidityChange: onFormValidity,
+    });
+    lane = "script";
+    controls = {
+      current: () => script.current(),
+      replace: (next) => script.replace(next as ScriptDesign),
+      reset: () => script.reset(),
+      notify: (text) => script.notify(text),
+      destroy: () => script.destroy(),
+      showRun: (declared, notes) => script.showRun(declared, notes),
+    };
+  } else {
+    const items = createDesignControls(controlsEl, {
+      catalog: shapeCatalog,
+      initialDesign: design,
+      onChange: onDesignChanged,
+      onValidityChange: onFormValidity,
+    });
+    lane = "shapes";
+    controls = {
+      current: () => items.current(),
+      replace: (next) => items.replace(next as ItemDesign),
+      reset: () => items.reset(),
+      notify: (text) => items.notify(text),
+      destroy: () => items.destroy(),
+    };
+  }
+
+  shapesTab.setAttribute("aria-pressed", String(lane === "shapes"));
+  scriptTab.setAttribute("aria-pressed", String(lane === "script"));
+}
+
+/**
+ * Show a design, switching lanes if it is not the kind currently on screen.
+ *
+ * Every route that replaces the whole design — opening a file, restoring an
+ * autosave, taking Claude's answer, New — goes through here, so none of them
+ * has to think about which sidebar is up.
+ */
+function applyDesign(design: Design): void {
+  if (controls === null || isScriptDesign(design) !== (lane === "script")) openLane(design);
+  else controls.replace(design);
+}
+
+function onFormValidity(valid: boolean): void {
+  formValid = valid;
+  // Never export something the viewport is not showing.
+  exportButton.disabled = !valid || !lastBuildSucceeded;
+  if (!valid) noteEl.textContent = "";
+}
+
+shapesTab.addEventListener("click", () => {
+  if (lane === "shapes") return;
+  // There is no way back from a script: it is code, and nothing can work out
+  // which library shapes it was trying to be. So this throws the script away,
+  // and says so.
+  if (!window.confirm("Switch to shapes? The script will be lost — save it first if you want it.")) {
+    return;
+  }
+  clearError();
+  noteEl.textContent = "";
+  applyDesign(defaultDesign(shapeCatalog));
+});
+
+scriptTab.addEventListener("click", () => {
+  if (lane === "script") return;
+  const current = controls?.current();
+  if (!current || isScriptDesign(current)) {
+    controls?.notify("Fix the highlighted field before switching to a script.");
+    return;
+  }
+
+  // The shapes become the script that builds the same part, so the script lane
+  // opens on something that already works rather than on a blank page.
+  const converted = scriptFromItems(current);
+  if (!converted.ok) {
+    // An imported outline is the one thing a script cannot describe. Say so,
+    // and offer the way forward rather than leaving the lane unreachable.
+    controls?.notify(converted.problem);
+    if (!window.confirm(`${converted.problem}\n\nStart from the example script instead? These shapes will be lost.`)) {
+      return;
+    }
+    clearError();
+    noteEl.textContent = "";
+    applyDesign(defaultScriptDesign());
+    return;
+  }
+  clearError();
+  noteEl.textContent = "Converted your shapes to a script";
+  applyDesign({ version: current.version, script: { source: converted.source, params: {} } });
+});
 
 saveButton.addEventListener("click", () => {
   const design = controls?.current();
@@ -356,15 +584,38 @@ exportButton.addEventListener("click", () => {
   if (!design) return;
   exportButton.disabled = true;
   noteEl.textContent = "Exporting…";
+  expectAnswer(EXPORT_TIMEOUT_MS, () => {
+    noteEl.textContent = "";
+    showError(
+      "The export did not finish",
+      new Error(
+        `Tessellating this part for export took longer than ${Math.round(EXPORT_TIMEOUT_MS / 1000)} seconds, ` +
+          "so the kernel was stopped and restarted. Very fine curved detail is the usual cause.",
+      ),
+    );
+    restartWorker();
+  });
   worker.postMessage({ type: "exportStl", design } satisfies WorkerRequest);
 });
 
-worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
   const message = event.data;
+  // Any answer at all means the kernel is alive, including a refusal.
+  clearWatchdog();
+
   switch (message.type) {
     case "ready": {
-      statusEl.textContent = "Kernel ready";
       shapeCatalog = message.catalog;
+
+      // A restart after a runaway script: the sidebar still holds the design
+      // that caused it, and rebuilding the UI would throw away the script the
+      // user is about to fix.
+      if (kernelStarted) {
+        statusEl.textContent = "Kernel restarted";
+        break;
+      }
+      kernelStarted = true;
+      statusEl.textContent = "Kernel ready";
 
       // Pick up where they left off, unless the slot is empty or damaged.
       const restored = restoreAutosave(shapeCatalog, window.localStorage);
@@ -376,18 +627,8 @@ worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       const initialDesign =
         restored.status === "restored" ? restored.design : defaultDesign(shapeCatalog);
 
-      controls = createDesignControls(controlsEl, {
-        catalog: shapeCatalog,
-        initialDesign,
-        onChange: onDesignChanged,
-        onValidityChange: (valid) => {
-          formValid = valid;
-          // Never export something the viewport is not showing.
-          exportButton.disabled = !valid || !lastBuildSucceeded;
-          if (!valid) noteEl.textContent = "";
-        },
-      });
-      const design = controls.current();
+      openLane(initialDesign);
+      const design = controls?.current();
       if (design) requestBuild(design);
       break;
     }
@@ -420,6 +661,10 @@ worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       statusEl.dataset.state = "done";
       lastBuildSucceeded = true;
       exportButton.disabled = !formValid;
+
+      // A script's declared parameters and its notes only exist once it has
+      // run, so the sidebar's controls follow the build rather than leading it.
+      if (message.declared) controls?.showRun?.(message.declared, message.notes ?? []);
       break;
     }
     case "stl":
@@ -451,4 +696,21 @@ worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       exportButton.disabled = true;
       break;
   }
-};
+}
+
+/*
+ * The kernel has to turn up. Twenty-three megabytes of WebAssembly is a slow
+ * first load, but not an endless one — and a page that says "Loading kernel…"
+ * for ever is the failure this app spent a milestone learning to avoid.
+ */
+expectAnswer(KERNEL_LOAD_TIMEOUT_MS, () => {
+  showError(
+    "The geometry kernel did not load",
+    new Error(
+      `Nothing arrived from the kernel within ${Math.round(KERNEL_LOAD_TIMEOUT_MS / 1000)} seconds. ` +
+        "It is a 23 MB WebAssembly download on the first run, so a slow connection can do " +
+        "this — reloading the page is the first thing to try. If it happens again, check " +
+        "this tab's console and the terminal running the dev server.",
+    ),
+  );
+});

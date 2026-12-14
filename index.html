@@ -109,11 +109,45 @@
       }
 
       /* ---- sidebar ------------------------------------------------------ */
-      #controls {
+      /* The tabs stay put; only the controls beneath them scroll, so switching
+         lanes never means scrolling back up to find the switch. */
+      #sidebar {
         flex: none;
         width: 15.5rem;
-        padding: 0.6rem 0.75rem 1.5rem;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
         border-right: 1px solid #333a42;
+      }
+      #lane-tabs {
+        flex: none;
+        display: flex;
+        gap: 0.25rem;
+        padding: 0.5rem 0.75rem 0;
+      }
+      #lane-tabs button {
+        font: inherit;
+        font-size: 0.75rem;
+        font-weight: 600;
+        flex: 1 1 0;
+        color: #9aa3ad;
+        background: #22272e;
+        border: 1px solid #3a424b;
+        border-radius: 4px;
+        padding: 0.3rem 0.4rem;
+        cursor: pointer;
+      }
+      #lane-tabs button:hover {
+        background: #2a3038;
+      }
+      #lane-tabs button[aria-pressed="true"] {
+        color: #0f1216;
+        background: #7fb4f5;
+        border-color: #5c9ded;
+      }
+      #controls {
+        flex: 1 1 auto;
+        padding: 0.6rem 0.75rem 1.5rem;
         /* The one scrollable region in the app. */
         overflow-y: auto;
         overflow-x: hidden;
@@ -273,6 +307,84 @@
       }
       .field-warning:empty {
         display: none;
+      }
+
+      /* ---- the script lane ---------------------------------------------- */
+      #script-source {
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-size: 0.72rem;
+        line-height: 1.45;
+        width: 100%;
+        box-sizing: border-box;
+        /* Tall enough to see a whole small part at once, and it scrolls inside
+           itself rather than growing the sidebar. */
+        height: 19rem;
+        resize: vertical;
+        tab-size: 2;
+        white-space: pre;
+        overflow: auto;
+        color: #e6e8ea;
+        background: #141820;
+        border: 1px solid #3a424b;
+        border-radius: 4px;
+        padding: 0.4rem 0.5rem;
+      }
+      #script-source:focus {
+        outline: 2px solid #5c9ded;
+        outline-offset: -1px;
+      }
+      .script-hint {
+        margin: 0.25rem 0 0;
+        font-size: 0.66rem;
+        line-height: 1.35;
+        color: #7d8793;
+      }
+      /* What the script said with note(). Amber, like every other piece of
+         advice in the app, and never an error. */
+      #script-notes {
+        margin: 0.5rem 0 0;
+        font-size: 0.7rem;
+        line-height: 1.35;
+        color: #e8b06a;
+        white-space: pre-wrap;
+      }
+      #script-notes:empty {
+        display: none;
+      }
+      #script-help {
+        margin-top: 0.9rem;
+        font-size: 0.7rem;
+        color: #9aa3ad;
+      }
+      #script-help summary {
+        cursor: pointer;
+        color: #7fb4f5;
+        font-weight: 600;
+      }
+      .script-help-body h3 {
+        font-size: 0.68rem;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: #7d8793;
+        margin: 0.8rem 0 0.2rem;
+      }
+      .script-help-body ul {
+        margin: 0.4rem 0;
+        padding-left: 1rem;
+        line-height: 1.4;
+      }
+      .script-help-body dl {
+        margin: 0;
+      }
+      .script-help-body dt {
+        font-family: ui-monospace, monospace;
+        font-size: 0.68rem;
+        color: #c8ced5;
+        margin-top: 0.35rem;
+      }
+      .script-help-body dd {
+        margin: 0.1rem 0 0;
+        line-height: 1.35;
       }
 
       /* ---- the AI bar --------------------------------------------------- */
@@ -564,7 +676,15 @@
       </details>
     </section>
     <main>
-      <div id="controls"></div>
+      <div id="sidebar">
+        <!-- Two lanes, one sidebar: shapes assembled from the library, or a
+             script. Exactly one is on screen at a time. -->
+        <div id="lane-tabs" role="group" aria-label="How to build this design">
+          <button id="lane-shapes" type="button" aria-pressed="true">Shapes</button>
+          <button id="lane-script" type="button" aria-pressed="false">Script</button>
+        </div>
+        <div id="controls"></div>
+      </div>
       <div id="viewport"></div>
     </main>
     <p class="hint">
@@ -572,6 +692,99 @@
       squares are 10 mm &middot; X red, Y green, Z blue
     </p>
     <pre id="error" hidden></pre>
+
+    <!--
+      The app's own last resort, and deliberately not a module.
+
+      Everything else that reports a failure lives in main.ts, which is no use
+      for the one failure where main.ts never runs: a module in its import graph
+      that will not load. That leaves the page sitting on "Starting…" with an
+      empty sidebar, an empty viewport and nothing said — which is exactly what
+      happened when a dev server re-optimised its dependencies under an open tab
+      and every import came back 504.
+
+      So this is a classic script with no imports of its own. It cannot fail to
+      load for the same reasons, and it is the only thing here that can speak
+      when nothing else can. See D70.
+    -->
+    <script>
+      (function () {
+        var started = Date.now();
+        /* How long to wait for main.ts to say it is alive. Generous: a cold
+           start compiles TypeScript and fetches a few hundred kB, and crying
+           wolf on a slow machine is its own bug. */
+        var BOOT_TIMEOUT_MS = 15000;
+
+        function shout(heading, detail) {
+          var error = document.getElementById("error");
+          var status = document.getElementById("status");
+          if (status) {
+            status.textContent = "Failed";
+            status.dataset.state = "error";
+          }
+          if (!error) return;
+          error.textContent = heading + "\n\n" + detail;
+          error.dataset.kind = "error";
+          error.hidden = false;
+        }
+
+        /* main.ts sets this as the first thing it does. */
+        window.__browserCadAlive = false;
+
+        setTimeout(function () {
+          if (window.__browserCadAlive) return;
+          shout(
+            "The app did not start.",
+            "Its JavaScript never ran, so nothing below this point is working. The usual " +
+              "causes, in order:\n\n" +
+              "  1. The dev server restarted or re-bundled while this tab was open. Reload " +
+              "the page (Ctrl+F5).\n" +
+              "  2. The dev server is no longer running. Start it with: npm run dev\n" +
+              "  3. A module failed to compile. Check the terminal running the dev server, " +
+              "and this tab's console.\n\n" +
+              "Waited " +
+              Math.round((Date.now() - started) / 1000) +
+              " seconds.",
+          );
+        }, BOOT_TIMEOUT_MS);
+
+        /* A failed dynamic import rejects rather than throwing, and a rejection
+           nobody handles is otherwise only visible in the console. This is the
+           504 case: the dev server re-bundled its dependencies under an open
+           tab, so every import in the graph points at a URL that no longer
+           exists. Reported at once rather than after the timeout above. */
+        window.addEventListener("unhandledrejection", function (event) {
+          if (window.__browserCadAlive) return;
+          var reason = event.reason;
+          shout(
+            "The app did not start.",
+            "A module failed to load: " +
+              ((reason && reason.message) || reason || "no detail given") +
+              "\n\nIf the dev server restarted or re-bundled while this tab was open, reload " +
+              "the page (Ctrl+F5). If it is not running, start it with: npm run dev",
+          );
+        });
+
+        /* A module that fails to load fires this on window, and nothing else
+           reports it anywhere the user can see. */
+        window.addEventListener(
+          "error",
+          function (event) {
+            var target = event.target;
+            if (target && target !== window && target.tagName === "SCRIPT") {
+              shout(
+                "The app's JavaScript failed to load.",
+                "The browser could not fetch " +
+                  (target.src || "a script") +
+                  ".\n\nIf the dev server is running, reload the page (Ctrl+F5). If it is not, " +
+                  "start it with: npm run dev",
+              );
+            }
+          },
+          true,
+        );
+      })();
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -7,7 +7,7 @@
  * erased at build time — this module never pulls replicad into the page bundle.
  */
 import { OPERATIONS, TRANSFORM_PARAMS, defaultDesign, defaultParams, newItem } from "../design";
-import type { Design, DesignItem, Operation } from "../design";
+import type { DesignItem, ItemDesign, Operation } from "../design";
 import type {
   NumberParamSpec,
   OutlineParamSpec,
@@ -28,10 +28,16 @@ const DEBOUNCE_MS = 350;
 
 export interface DesignControlsOptions {
   catalog: ShapeCatalogEntry[];
-  /** What to open with — a restored autosave, or the default. */
-  initialDesign: Design;
+  /**
+   * What to open with — a restored autosave, or the default.
+   *
+   * An item design specifically. The script lane has its own controls
+   * (`scriptControls.ts`); the page decides which of the two is on screen, so
+   * nothing here has to know that the other exists.
+   */
+  initialDesign: ItemDesign;
   /** Called with a valid design, debounced. */
-  onChange(design: Design): void;
+  onChange(design: ItemDesign): void;
   /** Called when validity changes, so the page can disable export. */
   onValidityChange(valid: boolean): void;
 }
@@ -162,7 +168,7 @@ export function createDesignControls(
   // Owned outright: the caller hands one over and never touches it again. Every
   // design that leaves here is a clone, so a build in flight cannot be changed
   // underneath by further typing.
-  let design: Design = structuredClone(initialDesign);
+  let design: ItemDesign = structuredClone(initialDesign);
   let selected = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let lastValid = true;
@@ -661,7 +667,7 @@ export function createDesignControls(
 
   return {
     /** The current design, if the form is valid. */
-    current(): Design | null {
+    current(): ItemDesign | null {
       const params = validateGroup(paramFields);
       const placement = validateGroup(transformFields);
       if (!params || !placement) return null;
@@ -672,7 +678,7 @@ export function createDesignControls(
      * Swap in a whole design — a loaded file, or a fresh start. Already
      * validated by the caller; this only has to show it.
      */
-    replace(next: Design): void {
+    replace(next: ItemDesign): void {
       design = structuredClone(next);
       selected = 0;
       clearMessage();
@@ -689,6 +695,19 @@ export function createDesignControls(
     /** Tell the user why something was refused, in the sidebar. */
     notify(text: string): void {
       showMessage(text);
+    },
+
+    /**
+     * Take the sidebar down, for a switch to the other lane.
+     *
+     * The timers matter more than the DOM: a pending debounce would fire
+     * `onChange` with this lane's design after the page had moved to the other
+     * one, and the build that came back would belong to nothing on screen.
+     */
+    destroy(): void {
+      clearTimeout(timer);
+      clearTimeout(messageTimer);
+      container.replaceChildren();
     },
   };
 }

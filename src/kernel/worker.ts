@@ -19,6 +19,7 @@ import type { ShapeCatalogEntry } from "../shapes/shapeLibrary";
 import type { Design } from "../design";
 import type { PartMesh } from "../mesh";
 import type { SizeMm } from "../printer";
+import type { DeclaredParam } from "../script/api";
 
 export type WorkerRequest =
   | { type: "build"; requestId: number; design: Design }
@@ -39,7 +40,16 @@ export type ErrorKind = "refusal" | "failure";
 
 export type WorkerResponse =
   | { type: "ready"; catalog: ShapeCatalogEntry[] }
-  | { type: "result"; requestId: number; volumeMm3: number; sizeMm: SizeMm; mesh: PartMesh }
+  | {
+      type: "result";
+      requestId: number;
+      volumeMm3: number;
+      sizeMm: SizeMm;
+      mesh: PartMesh;
+      /** What a script declared and said. Absent for a design built from items. */
+      declared?: DeclaredParam[];
+      notes?: string[];
+    }
   | { type: "stl"; filename: string; bytes: ArrayBuffer }
   | { type: "error"; kind: ErrorKind; message: string; stack?: string };
 
@@ -103,12 +113,12 @@ ctx.onmessage = async (event) => {
     await kernelReady;
     switch (request?.type) {
       case "build": {
-        const { volumeMm3, sizeMm, mesh } = buildDesign(request.design);
+        const { volumeMm3, sizeMm, mesh, declared, notes } = buildDesign(request.design);
         // Hand the mesh buffers over rather than cloning them; the worker has
         // no further use for them. The request id goes back out so the page can
         // drop results for edits the user has already typed past.
         ctx.postMessage(
-          { type: "result", requestId: request.requestId, volumeMm3, sizeMm, mesh },
+          { type: "result", requestId: request.requestId, volumeMm3, sizeMm, mesh, declared, notes },
           meshBuffers(mesh),
         );
         break;

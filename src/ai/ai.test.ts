@@ -8,7 +8,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { catalog } from "../shapes/shapeLibrary";
 import { SYMBOLS } from "../shapes/symbols";
-import { DESIGN_VERSION } from "../design";
+import { DESIGN_VERSION, itemsOf } from "../design";
 import { validateDesign } from "../designFile";
 import {
   AI_EXCLUDED_SHAPES,
@@ -283,8 +283,8 @@ describe("a valid answer loads", () => {
     if (!outcome.ok) return;
     expect(outcome.attempts).toBe(1);
     expect(outcome.assumptions).toBe("Assumed a 2 mm deep hole.");
-    expect(outcome.design.items).toHaveLength(2);
-    expect(outcome.design.items[0].shapeId).toBe("box");
+    expect(itemsOf(outcome.design)).toHaveLength(2);
+    expect(itemsOf(outcome.design)[0].shapeId).toBe("box");
     expect(calls).toHaveLength(1);
   });
 
@@ -340,7 +340,7 @@ describe("parameters belonging to other shapes", () => {
       "Assumed a 4 mm hole.\nItem 2 (cylinder): ignored topDiameter, holeDiameter, letterHeight",
     );
     // The real parameters survive untouched.
-    expect(outcome.design.items[1].params).toEqual({ diameter: 4, height: 20 });
+    expect(itemsOf(outcome.design)[1].params).toEqual({ diameter: 4, height: 20 });
   });
 
   it("reports the drop even when the model wrote no note of its own", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DESIGN_VERSION, defaultDesign, newItem } from "./design";
+import { DESIGN_VERSION, defaultDesign, newItem, itemsOf } from "./design";
 import type { Design } from "./design";
 import {
   AUTOSAVE_KEY,
@@ -108,7 +108,7 @@ describe("round trip", () => {
 
   it("writes something a person can read and a tool can diff", () => {
     const text = serialiseDesign(plate);
-    expect(text).toContain('"version": 1');
+    expect(text).toContain(`"version": ${DESIGN_VERSION}`);
     expect(text.endsWith("\n")).toBe(true);
     // Indented, not one long line.
     expect(text.split("\n").length).toBeGreaterThan(10);
@@ -126,8 +126,8 @@ describe("round trip", () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.design).toEqual(engraved);
-    expect(result.design.items[1].params.text).toBe("AK + 2 = ?");
-    expect(result.design.items[1].params.font).toBe("rounded");
+    expect(itemsOf(result.design)[1].params.text).toBe("AK + 2 = ?");
+    expect(itemsOf(result.design)[1].params.font).toBe("rounded");
   });
 
   it("keeps punctuation and spacing in text exactly as typed", () => {
@@ -138,7 +138,7 @@ describe("round trip", () => {
     const result = parseDesign(serialiseDesign(fussy), CATALOG);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.design.items[1].params.text).toBe('  a "quoted" \\ back? ');
+    expect(itemsOf(result.design)[1].params.text).toBe('  a "quoted" \\ back? ');
   });
 
   it("round-trips a design containing an imported outline", () => {
@@ -149,7 +149,7 @@ describe("round trip", () => {
     if (!result.ok) return;
     expect(result.design).toEqual(engravedHeart);
 
-    const outline = result.design.items[1].params.outline as typeof HEART_OUTLINE;
+    const outline = itemsOf(result.design)[1].params.outline as typeof HEART_OUTLINE;
     expect(outline.loops).toHaveLength(1);
     expect(outline.loops[0].hole).toBe(false);
     // The path data is the whole point: it must come back character for
@@ -193,7 +193,13 @@ describe("rejecting invalid designs", () => {
     ["a bare array", [], /must be a JSON object/i],
     ["null", null, /must be a JSON object/i],
     ["no version", broken((d) => delete d.version), /no "version" field/i],
-    ["a newer version", broken((d) => (d.version = 2)), /version 2.*reads version 1/i],
+    // One past what this app writes. Version 1 is *not* here any more: it is
+    // read and upgraded (D72), and there is a test for that below.
+    [
+      "a newer version",
+      broken((d) => (d.version = DESIGN_VERSION + 1)),
+      new RegExp(`version ${DESIGN_VERSION + 1}.*reads versions`, "i"),
+    ],
     ["a string version", broken((d) => (d.version = "1")), /version "1"/i],
     ["no items array", broken((d) => (d.items = {})), /"items" must be an array/i],
     ["an empty design", broken((d) => (d.items = [])), /at least one item/i],
@@ -404,5 +410,127 @@ describe("autosave", () => {
     };
     const result = restoreAutosave(CATALOG, blocked);
     expect(result.status).toBe("unreadable");
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The script lane (D71, D72)
+ * ---------------------------------------------------------------------------
+ */
+
+const scripted = {
+  version: DESIGN_VERSION,
+  script: { source: "return box(40, 30, 20);", params: { width: 40 } },
+};
+
+describe("designs that are scripts", () => {
+  it("accepts one, and round-trips it through a file", () => {
+    const result = parseDesign(serialiseDesign(scripted), CATALOG);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.design).toEqual(scripted);
+  });
+
+  it("keeps the source exactly, newlines and all", () => {
+    // A script is the one field where whitespace is part of the meaning, and
+    // JSON escaping is where that would quietly go wrong.
+    const multiline = {
+      version: DESIGN_VERSION,
+      script: { source: 'const w = 40;\n\t// a "comment"\nreturn box(w, 1, 1);\n', params: {} },
+    };
+    const result = parseDesign(serialiseDesign(multiline), CATALOG);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.design).toEqual(multiline);
+  });
+
+  it("treats missing params as none, rather than refusing", () => {
+    // A script that declares no parameters has none to store, and a file
+    // written by hand should not have to carry an empty object.
+    const result = validateDesign({ version: DESIGN_VERSION, script: { source: "return box(1,1,1);" } }, CATALOG);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.design).toEqual({
+      version: DESIGN_VERSION,
+      script: { source: "return box(1,1,1);", params: {} },
+    });
+  });
+
+  const BAD_SCRIPTS: [string, unknown, RegExp][] = [
+    ["both items and a script", { version: DESIGN_VERSION, items: [], script: { source: "x" } }, /either "items" or a "script", not both/i],
+    ["neither", { version: DESIGN_VERSION }, /needs either "items" or a "script"/i],
+    ["a script that is not an object", { version: DESIGN_VERSION, script: "return box(1,1,1);" }, /must be an object/i],
+    ["no source", { version: DESIGN_VERSION, script: {} }, /must be a string/i],
+    ["an empty source", { version: DESIGN_VERSION, script: { source: "   " } }, /script is empty/i],
+    ["an unknown field", { version: DESIGN_VERSION, script: { source: "x", notes: [] } }, /unexpected fields: notes/i],
+    ["a non-numeric parameter", { version: DESIGN_VERSION, script: { source: "x", params: { w: "40" } } }, /parameter "w" must be a number/i],
+    ["an infinite parameter", { version: DESIGN_VERSION, script: { source: "x", params: { w: Infinity } } }, /parameter "w" must be a number/i],
+    ["params that are not an object", { version: DESIGN_VERSION, script: { source: "x", params: 3 } }, /must be an object of numbers/i],
+    // The version field has to be right about what the file contains.
+    ["a script claiming version 1", { version: 1, script: { source: "return box(1,1,1);" } }, /version 1 has no scripts/i],
+  ];
+
+  it.each(BAD_SCRIPTS)("refuses %s", (_label, value, expected) => {
+    const result = validateDesign(value, CATALOG);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problem).toMatch(expected);
+  });
+
+  it("refuses a script past the length cap", () => {
+    const result = validateDesign(
+      { version: DESIGN_VERSION, script: { source: `// ${"x".repeat(30_000)}` } },
+      CATALOG,
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problem).toMatch(/over the/i);
+  });
+
+  it("says nothing about whether the script works", () => {
+    // Deliberate: only the worker can answer that, and a second opinion here
+    // could only ever be a worse one (D71).
+    const nonsense = { version: DESIGN_VERSION, script: { source: "this is not javascript at all" } };
+    expect(validateDesign(nonsense, CATALOG).ok).toBe(true);
+  });
+});
+
+describe("opening a version 1 file", () => {
+  /** A design exactly as an older build would have written it. */
+  const version1 = {
+    version: 1,
+    items: [
+      { ...newItem("box", { width: 40, depth: 30, height: 10 }) },
+      {
+        ...newItem("cylinder", { diameter: 10, height: 30 }, "cut"),
+        position: { x: 0, y: 0, z: -10 },
+      },
+    ],
+  };
+
+  it("reads it, and hands back the current version", () => {
+    // The upgrade route D28 left open, used for the first time. Nothing about
+    // an item changed meaning between the two versions, so the upgrade is only
+    // the number (D72).
+    const result = parseDesign(JSON.stringify(version1), CATALOG);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.design.version).toBe(DESIGN_VERSION);
+    expect(itemsOf(result.design)).toEqual(version1.items);
+  });
+
+  it("saves it back as the current version", () => {
+    const result = parseDesign(JSON.stringify(version1), CATALOG);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(serialiseDesign(result.design)).toContain(`"version": ${DESIGN_VERSION}`);
+  });
+
+  it("restores a version 1 autosave rather than throwing it away", () => {
+    // Someone who had the app open before this change has a version 1 entry in
+    // their browser. Refusing it would lose their work for no reason.
+    const restored = restoreAutosave(CATALOG, fakeStore(JSON.stringify(version1)));
+    expect(restored.status).toBe("restored");
   });
 });
