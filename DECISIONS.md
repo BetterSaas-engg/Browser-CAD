@@ -534,3 +534,197 @@ Format: what we decided, why, what we rejected, and how reversible it is.
 - **A refusal is reported as a result, not an error.** "It does not build, and this is why" is the answer the caller asked for, so it comes back on the result channel; only something genuinely unexpected goes to the error channel.
 - **Still one retry, and still none for transport failures.** A rate limit is not something a geometry error would fix.
 - **The rehearsal has its own watchdog** (D70), since a generated script nobody has read is the most likely place for a loop that never ends.
+
+## D76 — Three benchmarks, with a bar each (2026-12-14)
+
+The goal grew on 2026-12-14: not only precise parts and blobby toys, but
+**freeform, non-symmetric shapes — a shoe** — with surfaces that stay editable
+and, eventually, can be pushed and pulled with the mouse. A goal that broad
+needs something to measure against, so these three are the yardstick for every
+milestone from here. Each is a thing to actually make in the app, and each has a
+bar that can be checked rather than argued about.
+
+### B1 — A shoe sole and simple upper, men's US 9, editable
+- **Dimensions:** US 9 is a 27.0 cm foot; a last for it is about 28.5 cm. The
+  sole must measure 285 mm ± 3 mm long and 100 mm ± 3 mm at the widest.
+- **Editable:** length, width, toe shape (round / square / pointed), and heel
+  height are parameters. Changing one rebuilds in under 10 seconds.
+- **Shape:** the sole is a closed solid with a flat bed-facing underside and a
+  contoured footbed; it is **not** symmetric about its long axis — the medial
+  (inner) and lateral (outer) sides differ, as a real last does. The upper is a
+  shell of controllable thickness joined to it.
+- **Sound:** watertight, passes the existing soundness checks, exports an STL.
+- **Printable:** see D78 — at 285 mm it does not fit the A1 bed squarely and
+  must go on diagonally, which the app has to say.
+
+### B2 — A cartoon-style animal figure
+- **Recognisable:** head, body, four limbs, ears and a tail, in proportions a
+  person would call a cartoon animal rather than a diagram.
+- **Smooth:** the joins between limbs and body are blended, not stepped. No
+  visible facet larger than 0.5 mm on a 100 mm figure.
+- **Editable:** head size, leg length and body length are parameters.
+- **Sound and printable:** watertight, under 150 mm tall, and standing without
+  support under the body.
+
+### B3 — An ergonomic handle or grip that fits a hand
+- **Fits:** 100–110 mm grip circumference at the widest, which is an average
+  adult hand.
+- **Shape:** a non-circular cross-section swept along a *curved* axis, with
+  finger scallops — not a straight extruded cylinder.
+- **Editable:** length, girth, scallop depth and spacing are parameters.
+- **Sound and printable:** watertight, with a flat face or a split plane so it
+  prints without support.
+
+### Where each milestone stands against them
+
+Honest judgement, not measurement — the figures are my estimate of how much of
+each bar is met, and they are the reason for the reordering in D77.
+
+| | B1 shoe | B2 animal | B3 grip |
+|---|---|---|---|
+| **M2, as built** | ~25% | ~15% | ~40% |
+| M3 as *originally* planned (SDF/metaballs) | ~35% | ~70% | ~80% |
+| **M3 as revised** (freeform curves and lofting) | ~75% | ~40% | ~85% |
+| **M4** (mesh lane, subdivision surfaces, blending) | ~85% | ~85% | ~95% |
+| **M5** (drag to edit) | ~95% | ~90% | ~95% |
+
+**What M2 is missing for B1**, concretely: there is no way to draw a smooth
+curve through a list of points, so a shoe outline cannot be stated; `loft` only
+stacks sections in Z, so a shape whose sections march along X cannot be built;
+and nothing lets one section be offset sideways from the next, which is what
+makes a last asymmetric. Those three gaps are most of M3.
+
+**What SDF alone would not have fixed:** a metaball shoe is a blob roughly the
+shape of a shoe. It has no stations to adjust, no way to say "the widest point
+is 62% along", and marching-cubes output is not editable afterwards. That is why
+it moved.
+
+## D77 — Freeform first: the milestone order changes (2026-12-14)
+
+**What changed.** M3 was going to be an organic lane built on signed-distance
+functions and metaballs, meshed with `manifold-3d`. Against D76's benchmarks
+that is the wrong thing first: it is excellent for B2 and B3 and weak on B1,
+which is the headline. So the order becomes:
+
+- **M3 — Freeform curves and lofting (exact).** Smooth curves through points,
+  closed smooth sections, lofting through many sections along any axis with each
+  section placed independently, and a worked parametric shoe last. Exact
+  geometry throughout: OpenCascade is already a NURBS kernel and replicad
+  already exposes `drawPointsInterpolation` and `loftWith`.
+- **M4 — The mesh lane: subdivision surfaces and blending.** `manifold-3d` as
+  the mesh backbone, Catmull–Clark subdivision from an editable control cage,
+  and the SDF blending primitives that were going to be M3. This is what makes
+  B2 work and what gives B1 an organic upper.
+- **M5 — Direct manipulation.** Dragging control points of a cage or a loft
+  section in the viewport, with a live rebuild. The "push and pull" ask.
+- **M6 — Printing and product.** 3MF, material advice, named projects, undo,
+  hosting-ready endpoint. The adversarial review of the AI and sandbox runs
+  before this one.
+
+That is one milestone more than the original plan. Saying so rather than
+pretending five still covers it.
+
+### The four candidate techniques, and why this order
+
+**1. Lofting through many sketched sections — chosen, first.**
+It is how shoe lasts and boat hulls have been designed for a century: draw the
+cross-sections, skin them. It is *parametric by construction* — each station is
+a function of the length, width and toe shape — which is exactly what "editable"
+means in B1. OpenCascade produces an exact B-spline surface through the
+sections, so the result is a real solid that fillets, shells and booleans work
+on. replicad has the pieces already (`drawPointsInterpolation`, `loftWith`,
+`sketchOnPlane` with an offset), so this is reach, not research.
+*Limitation:* a loft interpolates between sections and nothing else. Local
+detail — a lace eyelet, a thumb scallop — has to be added as a separate feature.
+
+**2. Subdivision surfaces with a control cage — chosen, second.**
+A coarse cage of quads, smoothed by Catmull–Clark. This is what people actually
+use for characters and shoes in Blender, for a reason: the cage is small enough
+to edit by hand and the surface is smooth however much you bend it. It is also
+**the natural thing to drag with a mouse**, which makes it the foundation M5
+needs rather than a parallel effort. Catmull–Clark is a published algorithm I
+can implement directly in TypeScript — a few hundred lines, no dependency, no
+licence question.
+*Limitation:* the output is a mesh, not exact geometry, so fillets and shells do
+not apply to it and it meets the exact world only through booleans.
+
+**3. NURBS surfaces with a control net — rejected for now.**
+OpenCascade supports them fully (`Geom_BSplineSurface`,
+`GeomAPI_PointsToBSplineSurface`), but **replicad does not expose surface
+construction at all** — only curves. Using them means writing OpenCascade
+through its Emscripten bindings by hand, allocating and freeing C++ objects from
+TypeScript, which is a large amount of delicate work for something lofting
+already gives us: a loft through sections *is* a NURBS surface. Revisit only if
+lofting proves too coarse for something B1 needs.
+
+**4. Direct mesh sculpting (brush-based push and pull) — rejected as the route.**
+Dense-mesh sculpting with brushes needs dynamic topology, a spatial index and a
+lot of interaction design, and it produces something with no parameters at all —
+the opposite of "editable". Dragging a subdivision cage point gives most of the
+feel for a fraction of the work and keeps the model editable afterwards. If the
+real want turns out to be clay-like sculpting, that is a later and separate
+thing.
+
+### What this costs
+
+`manifold-3d` was installed, measured and then removed again, because it belongs
+to M4 and an unused dependency rots. The measurements are worth keeping:
+`Manifold.levelSet` meshes a 40 mm ball at 1 mm edge length in **69 ms** to
+27,000 triangles with a **0.07%** volume error, and at 0.5 mm in 414 ms to
+109,000 triangles at 0.02%. Booleans on those meshes take about **1 ms**. Its
+`Mesh` hands back `Float32Array` positions and `Uint32Array` indices, which is
+exactly the `PartMesh` the viewport already consumes (D11). Apache-2.0, no
+transitive dependencies, pure WebAssembly — so no exposure to Windows
+Application Control.
+
+## D78 — What the A1 can actually print, and the bed arithmetic that follows (2026-12-14)
+
+The benchmarks of D76 are the first designs whose *printing* constrains the
+*modelling*, so the constraints belong on the record.
+
+### A shoe sole does not fit the bed, and turning it does not help
+
+The A1's bed is 256 × 256 mm. A men's US 9 sole is about 285 mm long and 100 mm
+wide. The instinct is that it will go on diagonally, since the bed's diagonal is
+362 mm — and that instinct is wrong.
+
+A rectangle `w × d` turned by θ occupies `w·cosθ + d·sinθ` by `w·sinθ + d·cosθ`.
+Both have to fit, and the best compromise is 45°, where each comes to
+`(w + d)/√2`. So a part fits turned **iff `w + d ≤ 256·√2 ≈ 362 mm`**. For the
+sole, `285 + 100 = 385`, so it does not fit at any angle. A 300 × 10 mm strip,
+by contrast, comes to 219 mm turned and fits easily — which is why the rule has
+to be the sum, not the diagonal.
+
+**What the app does about it:** `bedAdvice` now distinguishes three cases —
+fits as it stands, fits turned (and says so, because the slicer will not rotate
+it for you), or does not fit at all and needs splitting. A benchmark design that
+cannot be printed in one piece is not a failure of the design; it is something
+the app has to say out loud before an hour is spent on it.
+
+### Material, for each benchmark
+
+- **A shoe sole wants TPU**, not PLA. The A1 has a direct-drive extruder, which
+  is what makes flexible filament practical on it; Bambu sell TPU 95A for the
+  A1. Two things to know: print it slowly (roughly 20–30 mm/s), and feed it from
+  an **external spool rather than the AMS lite** — the AMS lite handles only
+  Bambu's own "TPU for AMS" variant, and ordinary 95A will jam it. *Check the
+  profile in Bambu Studio rather than taking this paragraph as gospel; it is
+  from documentation, not from this machine.*
+- **An upper** in TPU too, if it is to flex; otherwise PLA for a display piece.
+- **A cartoon animal** is ordinary PLA. Standing it up without support under the
+  body is a modelling decision, not a slicer one, which is why B2's bar mentions
+  it.
+- **A grip** can be either: PLA for a tool handle, TPU for something held
+  tightly. A flat face or a split plane matters more than the material — a grip
+  printed on its curved side needs support everywhere.
+
+### What this means for the modelling work
+
+- **Wall thickness** of 1.2 mm (three passes of a 0.4 mm nozzle) is the floor
+  for anything structural, and TPU wants more.
+- **Splitting a part** is going to be needed for B1 whatever happens, so a way
+  to cut a design along a plane and keep both halves is a real requirement, not
+  a nicety. It lands in M6 with the rest of the printing work unless B1 needs it
+  sooner.
+- **Nothing here changes the geometry kernel.** It changes what the app should
+  say, and when.

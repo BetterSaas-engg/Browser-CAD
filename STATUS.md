@@ -30,7 +30,8 @@ You can, start to finish, on your own machine:
   a box in the sidebar, so a generated design is adjustable without reading the
   code.
 - **See it live** with the volume and overall size in the header, and advice if
-  the part is past the 256 mm bed.
+  the part is past the 256 mm bed — including whether turning it diagonally
+  would be enough, which for a shoe sole it is not (D78).
 - **Save and open** designs as JSON — items or script — and pick up where you
   left off. Files written by the previous version are read and upgraded.
 - **Export a binary STL** and slice it in Bambu Studio.
@@ -64,14 +65,37 @@ npm test
 npm run build
 ```
 
+## The benchmarks
+
+Since 2026-12-14 the goal includes freeform, non-symmetric shapes — a shoe —
+with surfaces that stay editable and can eventually be pushed and pulled with
+the mouse. Three things to actually make, each with a bar, are the yardstick for
+everything from here (D76):
+
+| | What "good enough" means | M2 | M3 | M4 | M5 |
+|---|---|---|---|---|---|
+| **B1 shoe sole + upper**, US 9 | 285 ± 3 mm long, asymmetric, length/width/toe/heel as parameters | ~25% | ~75% | ~85% | ~95% |
+| **B2 cartoon animal** | recognisable, smoothly blended joins, editable proportions | ~15% | ~40% | ~85% | ~90% |
+| **B3 ergonomic grip** | 100–110 mm circumference, curved axis, finger scallops | ~40% | ~85% | ~95% | ~95% |
+
+Those are judgements, not measurements, and they are what reordered the plan.
+
 ## What's next
 
-**M3 — the organic lane.** A second kernel (`manifold-3d`, mesh rather than
-exact) behind the same mesh boundary the viewport already uses, with
-blend/metaball/SDF primitives for shapes that are round and organic rather than
-machined — toys, grips, handles, bodies. Then M4 (importing and generating
-meshes, including a look at the Hugging Face PRO quota with a licence check) and
-M5 (named projects, undo, 3MF, hosting-ready endpoint).
+**M3 — freeform curves and lofting**, exact geometry. Smooth curves through
+points, closed smooth sections, lofting through many independently-placed
+sections along any axis, and a worked parametric shoe last. This is how lasts
+and hulls have always been designed, it keeps everything parametric, and
+OpenCascade is already a NURBS kernel underneath.
+
+Then **M4** — the mesh lane: `manifold-3d`, Catmull–Clark subdivision from an
+editable control cage, and SDF blending (which was going to be M3, and moved
+because it is weak on the shoe). **M5** — dragging those control points in the
+viewport. **M6** — printing and product: 3MF, splitting a part for the bed,
+named projects, undo. The adversarial review of the AI and sandbox runs before
+M6.
+
+That is one milestone more than the original five. See D77.
 
 ## Open issues
 
@@ -93,7 +117,7 @@ M5 (named projects, undo, 3MF, hosting-ready endpoint).
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (674 tests, 19 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (676 tests, 19 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed
