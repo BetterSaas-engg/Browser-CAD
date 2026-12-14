@@ -114,6 +114,16 @@ M6. See D77.
 
 ## Open issues
 
+- **Unresolved: AK saw the sidebar showing "1. Box" beside a lofted sole, twice,
+  the second time after the fix in D82.** I have not reproduced it. The dev
+  server was confirmed to be serving the current code, `dist/` was current, only
+  one server was listening, and a real-DOM test of the exact path passes — and
+  two independent mechanisms clear the sidebar, both of which would have to fail.
+  So the app now checks itself: after every mount it asks the DOM whether the
+  sidebar really holds the lane it thinks it mounted, and a disagreement is a
+  visible error naming the element, with a console breadcrumb for each lane
+  change (D84). If it happens again there will be something specific to go on.
+
 - **No sweep along a path.** A loft through stations placed along a curve does
   the same job with more control — it is how the grip's curved axis is built —
   so there has been no need for it (D79).
@@ -136,7 +146,7 @@ M6. See D77.
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (734 tests, 22 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (744 tests, 23 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed

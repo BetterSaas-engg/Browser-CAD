@@ -147,6 +147,21 @@ function validateGroup(fields: Field[]): ParamValues | null {
   return ok ? values : null;
 }
 
+/**
+ * One `<option>`.
+ *
+ * `new Option(label, value)` is the legacy constructor and does the same thing,
+ * but it is a global that only exists because of history — and one that not
+ * every DOM implementation provides, which is how it turned up as the first
+ * thing to fail when the sidebar was finally put under test.
+ */
+function option(label: string, value: string): HTMLOptionElement {
+  const element = document.createElement("option");
+  element.textContent = label;
+  element.value = value;
+  return element;
+}
+
 function labelled(
   text: string,
   control: HTMLElement,
@@ -260,7 +275,7 @@ export function createDesignControls(
   const shapePicker = document.createElement("select");
   shapePicker.id = "shape-picker";
   for (const shape of catalog) {
-    shapePicker.append(new Option(shape.label, shape.id));
+    shapePicker.append(option(shape.label, shape.id));
   }
   shapePicker.addEventListener("change", () => {
     const shape = shapeFor(shapePicker.value);
@@ -284,7 +299,7 @@ export function createDesignControls(
 
   const operationPicker = document.createElement("select");
   operationPicker.id = "operation-picker";
-  for (const op of OPERATIONS) operationPicker.append(new Option(op.label, op.value));
+  for (const op of OPERATIONS) operationPicker.append(option(op.label, op.value));
   operationPicker.addEventListener("change", () => {
     design.items[selected].operation = operationPicker.value as Operation;
     renderList();
@@ -478,7 +493,7 @@ export function createDesignControls(
 
       if (spec.kind === "choice") {
         const select = document.createElement("select");
-        for (const option of spec.options) select.append(new Option(option.label, option.value));
+        for (const choice of spec.options) select.append(option(choice.label, choice.value));
         // Assigned after the options exist, or the browser drops the value.
         select.value = String(value);
         // A dropdown has no intermediate state worth debouncing.

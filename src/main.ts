@@ -306,6 +306,25 @@ const lanes = createLaneSwitcher({
     setActiveTab: (kind) => {
       shapesTab.setAttribute("aria-pressed", String(kind === "shapes"));
       scriptTab.setAttribute("aria-pressed", String(kind === "script"));
+      // A breadcrumb, so a console says what the sidebar did and when. Two
+      // sidebar bugs have now reached AK's screen, and both were reported from
+      // a screenshot with no way to see the sequence that led to it.
+      console.info(`[browser-cad] sidebar: ${kind} lane`);
+    },
+    /*
+     * Ask the DOM, not the bookkeeping.
+     *
+     * `#item-list` is the item editor's list and `#script-source` is the script
+     * editor's textarea; exactly one of them should be in the sidebar. Checking
+     * both directions catches a lane that failed to mount *and* one that failed
+     * to be cleared away.
+     */
+    describeMismatch: (kind) => {
+      const wanted = kind === "script" ? "#script-source" : "#item-list";
+      const stale = kind === "script" ? "#item-list" : "#script-source";
+      if (!controlsEl.querySelector(wanted)) return `the sidebar has no ${wanted} in it`;
+      if (controlsEl.querySelector(stale)) return `the sidebar still holds ${stale}`;
+      return null;
     },
   },
   makeItemControls: (design) => {
@@ -411,6 +430,22 @@ function onDesignChanged(design: Design): void {
   requestBuild(design);
 }
 
+/**
+ * Show a design, and report it visibly if the sidebar will not take it.
+ *
+ * `lanes.apply` throws when the sidebar ends up disagreeing with the design, and
+ * every caller here is an event handler — where a thrown error goes to the
+ * console and nowhere a person would look. Fail fast *and visibly* is the rule
+ * (CLAUDE.md), so it is caught once, here.
+ */
+function showDesign(design: Design): void {
+  try {
+    lanes.apply(design);
+  } catch (error) {
+    showError("The sidebar could not show this design", error);
+  }
+}
+
 function onFormValidity(valid: boolean): void {
   formValid = valid;
   // Never export something the viewport is not showing.
@@ -428,7 +463,7 @@ shapesTab.addEventListener("click", () => {
   }
   clearError();
   noteEl.textContent = "";
-  lanes.apply(defaultDesign(shapeCatalog));
+  showDesign(defaultDesign(shapeCatalog));
 });
 
 scriptTab.addEventListener("click", () => {
@@ -451,12 +486,12 @@ scriptTab.addEventListener("click", () => {
     }
     clearError();
     noteEl.textContent = "";
-    lanes.apply(defaultScriptDesign());
+    showDesign(defaultScriptDesign());
     return;
   }
   clearError();
   noteEl.textContent = "Converted your shapes to a script";
-  lanes.apply({ version: current.version, script: { source: converted.source, params: {} } });
+  showDesign({ version: current.version, script: { source: converted.source, params: {} } });
 });
 
 saveButton.addEventListener("click", () => {
@@ -506,7 +541,7 @@ fileInput.addEventListener("change", async () => {
   }
   clearError();
   noteEl.textContent = `Opened ${file.name}`;
-  lanes.apply(result.design);
+  showDesign(result.design);
 });
 
 /**
@@ -595,7 +630,7 @@ aiGenerateButton.addEventListener("click", async () => {
     clearError();
     noteEl.textContent = `Loaded Claude's design${outcome.attempts > 1 ? " (on the retry)" : ""}`;
     // Claude writes scripts now (D74), so this may also be a change of lane.
-    lanes.apply(outcome.design);
+    showDesign(outcome.design);
     say(
       outcome.assumptions === ""
         ? "Claude noted no assumptions."
@@ -673,7 +708,7 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
       const initialDesign =
         restored.status === "restored" ? restored.design : defaultDesign(shapeCatalog);
 
-      lanes.apply(initialDesign);
+      showDesign(initialDesign);
       const design = lanes.controls?.current();
       if (design) requestBuild(design);
       break;

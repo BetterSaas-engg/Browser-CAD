@@ -58,6 +58,19 @@ export interface LaneHost {
   clear(): void;
   /** Light up the tab for the lane that is now showing. */
   setActiveTab(kind: LaneKind): void;
+  /**
+   * What is wrong with what the sidebar actually contains, or null if it holds
+   * the lane it should.
+   *
+   * Asked after every mount, and the answer is checked. This exists because the
+   * logic in this module was right, its tests passed, and the page was still
+   * wrong — so "the switcher believes the script lane is mounted" and "the
+   * sidebar contains a script editor" are now two separate questions, and the
+   * second one is asked of the DOM rather than inferred from the first.
+   *
+   * Optional, so a test may leave it out when it is not what is being tested.
+   */
+  describeMismatch?(kind: LaneKind): string | null;
 }
 
 export interface LaneOptions {
@@ -106,6 +119,29 @@ export function createLaneSwitcher({
       // than discovered on screen.
       throw new Error(
         `Internal: the ${kindOf(design)} lane mounted controls calling themselves "${made.kind}".`,
+      );
+    }
+
+    /*
+     * Check before believing it, rather than after.
+     *
+     * Everything above is bookkeeping: it ends with this module *believing* a
+     * lane is mounted. Whether the sidebar actually contains that lane's
+     * controls is a different question, and the only one that matters to
+     * somebody looking at the screen — so it is asked, of the DOM, every time.
+     *
+     * The order matters, and the first version got it wrong: it recorded the
+     * new controls and *then* checked, so a failed check left the switcher
+     * holding a belief it had just disproved — and the next `apply` would call
+     * `replace` on a lane that was not there, quietly. On a failure the
+     * switcher now holds nothing, so the next attempt mounts afresh.
+     */
+    const mismatch = host.describeMismatch?.(made.kind) ?? null;
+    if (mismatch !== null) {
+      mounted = null;
+      throw new Error(
+        `The sidebar does not match the design on screen: mounted the ${made.kind} lane, ` +
+          `but ${mismatch}. This is a bug in browser-cad — please report what you did.`,
       );
     }
 
