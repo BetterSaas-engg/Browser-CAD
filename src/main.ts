@@ -12,7 +12,7 @@ import { autosave, parseDesign, restoreAutosave, serialiseDesign, validateDesign
 import { createViewport } from "./viewport/viewport";
 import { createDesignControls } from "./ui/designControls";
 import { createScriptControls } from "./ui/scriptControls";
-import type { DeclaredParamView } from "./ui/scriptControls";
+import { createLaneSwitcher } from "./ui/lanes";
 import { scriptFromItems } from "./script/fromItems";
 import { generateDesign } from "./ai/generateDesign";
 
@@ -291,27 +291,57 @@ function restartWorker(): void {
 let nextRequestId = 1;
 let newestShown = 0;
 
-/**
- * What the page needs of whichever sidebar is on screen.
+/*
+ * Which sidebar is up lives in `ui/lanes.ts`, not here.
  *
- * Two lanes, one slot: shapes assembled from the library, or a script. They
- * share the viewport, the export, the autosave and the AI bar, and they have
- * nothing else in common — so rather than one sidebar that can be in two moods,
- * there are two sidebars and this is the handful of things the page asks of
- * either (D73).
+ * It used to be a `lane` variable sitting beside the mounted controls — two
+ * records of one fact, and therefore two things that could disagree. The
+ * symptom was an item list reading "1. Box" beside a viewport showing a lofted
+ * shoe. The switcher now derives everything from what is actually mounted, and
+ * is testable without a browser, which this file is not (D82).
  */
-interface LaneControls {
-  current(): Design | null;
-  replace(design: Design): void;
-  reset(): void;
-  notify(text: string): void;
-  destroy(): void;
-  /** Only the script lane has anything to show from a run. */
-  showRun?(declared: DeclaredParamView[], notes: string[]): void;
-}
+const lanes = createLaneSwitcher({
+  host: {
+    clear: () => controlsEl.replaceChildren(),
+    setActiveTab: (kind) => {
+      shapesTab.setAttribute("aria-pressed", String(kind === "shapes"));
+      scriptTab.setAttribute("aria-pressed", String(kind === "script"));
+    },
+  },
+  makeItemControls: (design) => {
+    const items = createDesignControls(controlsEl, {
+      catalog: shapeCatalog,
+      initialDesign: design,
+      onChange: onDesignChanged,
+      onValidityChange: onFormValidity,
+    });
+    return {
+      kind: "shapes",
+      current: () => items.current(),
+      replace: (next) => items.replace(next as ItemDesign),
+      reset: () => items.reset(),
+      notify: (text) => items.notify(text),
+      destroy: () => items.destroy(),
+    };
+  },
+  makeScriptControls: (design) => {
+    const script = createScriptControls(controlsEl, {
+      initialDesign: design,
+      onChange: onDesignChanged,
+      onValidityChange: onFormValidity,
+    });
+    return {
+      kind: "script",
+      current: () => script.current(),
+      replace: (next) => script.replace(next as ScriptDesign),
+      reset: () => script.reset(),
+      notify: (text) => script.notify(text),
+      destroy: () => script.destroy(),
+      showRun: (declared, notes) => script.showRun(declared, notes),
+    };
+  },
+});
 
-let controls: LaneControls | null = null;
-let lane: "shapes" | "script" = "shapes";
 let shapeCatalog: ShapeCatalogEntry[] = [];
 let formValid = true;
 /** Cleared when the kernel rejects a design, so export cannot run ahead of it. */
@@ -381,66 +411,6 @@ function onDesignChanged(design: Design): void {
   requestBuild(design);
 }
 
-/**
- * Put the right sidebar on screen for the kind of design this is, and show it.
- *
- * Swapping the whole sidebar rather than reconfiguring one: the two lanes share
- * no controls at all, and a component that can be in two modes is where the
- * bugs of the kind "the item list still says Box" come from (D52 found one of
- * those the hard way).
- */
-function openLane(design: Design): void {
-  controls?.destroy();
-  controlsEl.replaceChildren();
-
-  if (isScriptDesign(design)) {
-    const script = createScriptControls(controlsEl, {
-      initialDesign: design,
-      onChange: onDesignChanged,
-      onValidityChange: onFormValidity,
-    });
-    lane = "script";
-    controls = {
-      current: () => script.current(),
-      replace: (next) => script.replace(next as ScriptDesign),
-      reset: () => script.reset(),
-      notify: (text) => script.notify(text),
-      destroy: () => script.destroy(),
-      showRun: (declared, notes) => script.showRun(declared, notes),
-    };
-  } else {
-    const items = createDesignControls(controlsEl, {
-      catalog: shapeCatalog,
-      initialDesign: design,
-      onChange: onDesignChanged,
-      onValidityChange: onFormValidity,
-    });
-    lane = "shapes";
-    controls = {
-      current: () => items.current(),
-      replace: (next) => items.replace(next as ItemDesign),
-      reset: () => items.reset(),
-      notify: (text) => items.notify(text),
-      destroy: () => items.destroy(),
-    };
-  }
-
-  shapesTab.setAttribute("aria-pressed", String(lane === "shapes"));
-  scriptTab.setAttribute("aria-pressed", String(lane === "script"));
-}
-
-/**
- * Show a design, switching lanes if it is not the kind currently on screen.
- *
- * Every route that replaces the whole design — opening a file, restoring an
- * autosave, taking Claude's answer, New — goes through here, so none of them
- * has to think about which sidebar is up.
- */
-function applyDesign(design: Design): void {
-  if (controls === null || isScriptDesign(design) !== (lane === "script")) openLane(design);
-  else controls.replace(design);
-}
-
 function onFormValidity(valid: boolean): void {
   formValid = valid;
   // Never export something the viewport is not showing.
@@ -449,7 +419,7 @@ function onFormValidity(valid: boolean): void {
 }
 
 shapesTab.addEventListener("click", () => {
-  if (lane === "shapes") return;
+  if (lanes.kind === "shapes") return;
   // There is no way back from a script: it is code, and nothing can work out
   // which library shapes it was trying to be. So this throws the script away,
   // and says so.
@@ -458,14 +428,14 @@ shapesTab.addEventListener("click", () => {
   }
   clearError();
   noteEl.textContent = "";
-  applyDesign(defaultDesign(shapeCatalog));
+  lanes.apply(defaultDesign(shapeCatalog));
 });
 
 scriptTab.addEventListener("click", () => {
-  if (lane === "script") return;
-  const current = controls?.current();
+  if (lanes.kind === "script") return;
+  const current = lanes.controls?.current();
   if (!current || isScriptDesign(current)) {
-    controls?.notify("Fix the highlighted field before switching to a script.");
+    lanes.controls?.notify("Fix the highlighted field before switching to a script.");
     return;
   }
 
@@ -475,22 +445,22 @@ scriptTab.addEventListener("click", () => {
   if (!converted.ok) {
     // An imported outline is the one thing a script cannot describe. Say so,
     // and offer the way forward rather than leaving the lane unreachable.
-    controls?.notify(converted.problem);
+    lanes.controls?.notify(converted.problem);
     if (!window.confirm(`${converted.problem}\n\nStart from the example script instead? These shapes will be lost.`)) {
       return;
     }
     clearError();
     noteEl.textContent = "";
-    applyDesign(defaultScriptDesign());
+    lanes.apply(defaultScriptDesign());
     return;
   }
   clearError();
   noteEl.textContent = "Converted your shapes to a script";
-  applyDesign({ version: current.version, script: { source: converted.source, params: {} } });
+  lanes.apply({ version: current.version, script: { source: converted.source, params: {} } });
 });
 
 saveButton.addEventListener("click", () => {
-  const design = controls?.current();
+  const design = lanes.controls?.current();
   if (!design) {
     showNotice("Fix the highlighted field before saving.");
     return;
@@ -506,7 +476,7 @@ fileInput.addEventListener("change", async () => {
   const file = fileInput.files?.[0];
   // Reset immediately, or choosing the same file twice fires no second change.
   fileInput.value = "";
-  if (!file || !controls) return;
+  if (!file || !lanes.controls) return;
 
   let text: string;
   try {
@@ -536,7 +506,7 @@ fileInput.addEventListener("change", async () => {
   }
   clearError();
   noteEl.textContent = `Opened ${file.name}`;
-  applyDesign(result.design);
+  lanes.apply(result.design);
 });
 
 /**
@@ -573,7 +543,7 @@ function showAttempts(transcript: { attempt: number; raw: string; problem?: stri
 }
 
 aiGenerateButton.addEventListener("click", async () => {
-  if (!controls) return;
+  if (!lanes.controls) return;
 
   const description = aiDescription.value;
   aiGenerateButton.disabled = true;
@@ -625,7 +595,7 @@ aiGenerateButton.addEventListener("click", async () => {
     clearError();
     noteEl.textContent = `Loaded Claude's design${outcome.attempts > 1 ? " (on the retry)" : ""}`;
     // Claude writes scripts now (D74), so this may also be a change of lane.
-    applyDesign(outcome.design);
+    lanes.apply(outcome.design);
     say(
       outcome.assumptions === ""
         ? "Claude noted no assumptions."
@@ -638,16 +608,16 @@ aiGenerateButton.addEventListener("click", async () => {
 });
 
 newButton.addEventListener("click", () => {
-  if (!controls) return;
+  if (!lanes.controls) return;
   if (!window.confirm("Start a new design? The current one will be replaced.")) return;
   clearError();
   noteEl.textContent = "";
-  controls.reset();
+  lanes.controls?.reset();
 });
 
 exportButton.disabled = true;
 exportButton.addEventListener("click", () => {
-  const design = controls?.current();
+  const design = lanes.controls?.current();
   if (!design) return;
   exportButton.disabled = true;
   noteEl.textContent = "Exporting…";
@@ -703,8 +673,8 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
       const initialDesign =
         restored.status === "restored" ? restored.design : defaultDesign(shapeCatalog);
 
-      openLane(initialDesign);
-      const design = controls?.current();
+      lanes.apply(initialDesign);
+      const design = lanes.controls?.current();
       if (design) requestBuild(design);
       break;
     }
@@ -740,7 +710,7 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
 
       // A script's declared parameters and its notes only exist once it has
       // run, so the sidebar's controls follow the build rather than leading it.
-      if (message.declared) controls?.showRun?.(message.declared, message.notes ?? []);
+      if (message.declared) lanes.controls?.showRun?.(message.declared, message.notes ?? []);
       break;
     }
     case "stl":

@@ -3,7 +3,7 @@
 The single source of truth for where browser-cad stands. Updated at the end of
 every milestone.
 
-**Last updated:** 2026-12-14, end of M3.
+**Last updated:** 2026-12-14, M3 plus two UI fixes AK found in the browser.
 
 ---
 
@@ -34,7 +34,8 @@ You can, start to finish, on your own machine:
 - **Parameters.** A script's `param("width", 40, { min: 10, max: 200 })` becomes
   a box in the sidebar, so a generated design is adjustable without reading the
   code.
-- **See it live** with the volume and overall size in the header, and advice if
+- **See it live**, centred on the grid and sitting on the bed whichever lane
+  built it, with the volume and overall size in the header, and advice if
   the part is past the 256 mm bed. The advice is worked out from the part's real
   outline, not its bounding box, and names the angle to turn it to — a US 9 shoe
   sole needs 272 mm as a rectangle and only 223 mm as the shape it actually is,
@@ -135,7 +136,7 @@ M6. See D77.
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (718 tests, 21 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (734 tests, 22 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed
@@ -147,7 +148,8 @@ M6. See D77.
   curved door handle — went through the real API and the real kernel and all
   built, each reaching for `loft` along X unprompted.
 - **Assumed:** the behaviour of the browser UI itself. AK confirmed the script
-  lane, a fillet, a shell, the refusal message and the bed warning by hand. The
-  parameter boxes, the help panel, opening a `.js` file, and Generate writing a
-  script **into** the page have not been watched in a browser by anyone — only
-  through the same code paths, driven by tests.
+  lane, a fillet, a shell, the refusal message, the bed warning and the shoe
+  sample by hand — and found two bugs there that no test had caught, which is
+  why the lane switching is now a tested module of its own (D82). The parameter
+  boxes, the help panel and Generate writing a script **into** the page still
+  have not been watched in a browser by anyone.

@@ -157,10 +157,33 @@ export function buildScriptShape(source: string, params: Record<string, number>)
   return { shape: seatOnBed(shape), declared, notes };
 }
 
-/** Drop a shape so its lowest point rests on z = 0. */
+/**
+ * Put the finished part where the grid is: centred on the origin in X and Y,
+ * resting on z = 0.
+ *
+ * D21 did this in Z alone, and its reasoning applies just as well to the other
+ * two axes: *"items are positioned relative to one another; where the
+ * combination lands is not something the user should have to manage."* Leaving
+ * X and Y out was an omission rather than a decision, and it did not show while
+ * every design was one library shape centred on the origin by construction.
+ *
+ * A script is where it showed. A shoe's stations run from `at: 0` to
+ * `at: length`, because that is the natural way to write them — so the sole
+ * began at the origin and ran 285 mm off the side of the grid. Asking a script
+ * to centre its own output would mean every script ending with the same
+ * arithmetic, which is precisely the sort of thing the app should do once.
+ *
+ * **This cannot affect anything a script computed.** It happens after the script
+ * has returned, so a `bounds()` read inside it still describes the part as the
+ * script built it.
+ */
 function seatOnBed(shape: Shape3D): Shape3D {
-  const lowestZ = shape.boundingBox.bounds[0][2];
-  return lowestZ === 0 ? shape : (shape.translate([0, 0, -lowestZ]) as Shape3D);
+  const [min, max] = shape.boundingBox.bounds;
+  const dx = -(min[0] + max[0]) / 2;
+  const dy = -(min[1] + max[1]) / 2;
+  const dz = -min[2];
+  if (dx === 0 && dy === 0 && dz === 0) return shape;
+  return shape.translate([dx, dy, dz]) as Shape3D;
 }
 
 /**

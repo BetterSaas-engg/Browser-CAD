@@ -848,3 +848,23 @@ drift. Reading either format costs one branch and removes the question.
 because a script declares its own and the file format is just the source. Opening
 one always starts from the script's declared defaults. That is the right
 behaviour for a sample, and the reason Save still writes `.json`.
+
+## D82 — The mounted sidebar says which lane it is; nothing else records it (2026-12-14)
+
+- **The bug AK found:** opening `samples/shoe-sole.js` rebuilt the viewport into the lofted sole while the sidebar carried on showing the item editor, reading "1. Box". The sidebar and the screen were describing different designs.
+- **The cause, which is a design flaw rather than a typo:** `main.ts` kept a `lane` variable beside the controls it had mounted. Two records of one fact, so two things that could disagree — and the whole value of D73's "two sidebars, not one sidebar with two moods" was lost the moment a second source of truth for *which* sidebar crept back in.
+- **What:** `src/ui/lanes.ts`. The mounted controls carry their own `kind`, the switcher derives everything from what is actually mounted, and the `lane` variable is gone. `apply(design)` compares the design's kind against the mounted controls' own kind, so there is nothing left to drift. A factory that returns the wrong kind throws, rather than recreating the disagreement silently.
+- **Why it is a module and not a tidier `main.ts`:** `main.ts` cannot be tested at all — importing it opens a WebGL context and a Web Worker. Here the host and the two factories are parameters, so the tests drive the whole thing with stubs and assert the rule directly: *the sidebar always holds the design that was last applied*, over every transition between the two lanes. No DOM library, for the reason D43 gives — the question is about our logic, not about a browser's.
+- **The rule, in AK's words:** the sidebar must never show a design that is not the one on screen.
+- **Watch:** a same-kind change still replaces in place rather than remounting, deliberately — remounting on every keystroke would throw away the editor's caret and scroll position. So the controls remain responsible for showing what `replace` hands them.
+
+## D83 — The finished part is centred on the origin, not only seated on z = 0 (2026-12-14, revises D21)
+
+- **The bug AK found:** a script's part was not centred. A shoe's stations are naturally written `at: 0` to `at: length`, so the sole began at the origin and ran 285 mm off the side of the grid.
+- **What:** the finished part is translated so it is centred on the origin in X and Y as well as resting on z = 0. Both lanes, one function.
+- **Why this is D21 finished rather than D21 overturned.** D21's reasoning was: *"items are positioned relative to one another; where the combination lands in Z is not something the user should have to manage."* That argument says nothing specific to Z. Leaving X and Y out was an omission, and it did not show while every design was a single library shape centred on the origin by construction — the one case where the answer is the same either way.
+- **Why not ask the script to do it:** every script would end with the same arithmetic, which is exactly the sort of thing an app should do once. And a script cannot sensibly do it: it would have to measure its own result and translate, and the natural way to write stations is from zero.
+- **Why this cannot surprise a script.** It happens *after* the script has returned, so a `bounds()` read inside it still describes the part as the script built it. A test covers that directly: a script that measures its own bar to place a hole at the far end comes out the same.
+- **What it changes for the item lane:** an item's position is now relative in all three axes, not only in Z. Moving the only item in a design changes nothing on screen. That is more consistent than Z being the odd one out, and D21 already accepted the surprise for Z.
+- **What it does not change:** the shape. Centring is a translation, and a test pins that the size comes out the same and the pieces of a design stay in their places relative to each other.
+- **One test had to be corrected, which is worth noting:** the benchmark measured the sole's arch by absolute millimetres, assuming x ran 0 to 285. Centred, it ran ±142.5, and the test quietly started measuring the heel while claiming to measure the arch — passing, for the wrong reason, until the fixture moved. It now takes fractions of the part's own length.

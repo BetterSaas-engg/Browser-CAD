@@ -91,8 +91,26 @@ function inspect(source: string, params: Record<string, number> = {}) {
   };
 }
 
-/** How far the part reaches either side of y = 0, over a slice of its length. */
-function widthAcross(mesh: PartMesh, fromX: number, toX: number): { medial: number; lateral: number } {
+/**
+ * How far the part reaches either side of y = 0, over a slice of its length.
+ *
+ * The slice is given as fractions of the part's own length and resolved against
+ * its own bounding box, rather than as absolute millimetres. The first version
+ * took millimetres and assumed a sole ran from x = 0 to x = 285; centring the
+ * finished part (D83) moved it to ±142.5 and the test quietly started measuring
+ * the heel while claiming to measure the arch.
+ */
+function widthAcross(mesh: PartMesh, fromFraction: number, toFraction: number): { medial: number; lateral: number } {
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (let i = 0; i + 2 < mesh.vertices.length; i += 3) {
+    const x = mesh.vertices[i];
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+  }
+  const fromX = minX + (maxX - minX) * fromFraction;
+  const toX = minX + (maxX - minX) * toFraction;
+
   let medial = 0;
   let lateral = 0;
   for (let i = 0; i + 2 < mesh.vertices.length; i += 3) {
@@ -173,12 +191,12 @@ describe("B1 — a shoe sole and simple upper, men's US 9", () => {
      * asymmetry is real and local: through the arch, at 30–45% of the length,
      * the medial side reaches several millimetres further.
      */
-    const arch = widthAcross(sole.mesh, 0.3 * 285, 0.45 * 285);
+    const arch = widthAcross(sole.mesh, 0.3, 0.45);
     expect(arch.medial - arch.lateral).toBeGreaterThan(3);
 
     // And at the ball it is even, which is what makes the arch figure mean
     // something rather than being a part that is simply bent sideways.
-    const ball = widthAcross(sole.mesh, 0.66 * 285, 0.74 * 285);
+    const ball = widthAcross(sole.mesh, 0.66, 0.74);
     expect(Math.abs(ball.medial - ball.lateral)).toBeLessThan(1.5);
   });
 
@@ -210,8 +228,8 @@ describe("B1 — a shoe sole and simple upper, men's US 9", () => {
     // height is the vamp's and raising the heel does not change it.
     expect(heeled.size[2]).toBeGreaterThan(sole.size[2] + 20);
     // A pointed toe is narrower at the front than an oval one.
-    const pointed = widthAcross(pointedToe.mesh, 0.9 * 285, 285);
-    const oval = widthAcross(sole.mesh, 0.9 * 285, 285);
+    const pointed = widthAcross(pointedToe.mesh, 0.9, 1);
+    const oval = widthAcross(sole.mesh, 0.9, 1);
     expect(pointed.medial + pointed.lateral).toBeLessThan(oval.medial + oval.lateral);
   });
 
