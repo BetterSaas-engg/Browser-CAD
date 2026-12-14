@@ -7,6 +7,7 @@ import type { WorkerRequest, WorkerResponse } from "./kernel/worker";
 import type { Design } from "./design";
 import type { ShapeCatalogEntry } from "./shapes/shapeLibrary";
 import { defaultDesign } from "./design";
+import { bedAdvice, describeSize } from "./printer";
 import { autosave, parseDesign, restoreAutosave, serialiseDesign } from "./designFile";
 import { createViewport } from "./viewport/viewport";
 import { createDesignControls } from "./ui/designControls";
@@ -63,11 +64,43 @@ function showNotice(text: string): void {
   errorEl.hidden = false;
 }
 
+/**
+ * Say that this design cannot be built, which is not the same as a crash.
+ *
+ * A character the font has no glyph for, a cut that removes everything, a
+ * self-intersecting outline — the app understood the design and will not build
+ * it. There is no stack worth reading and nothing to report as a bug, so it is
+ * shown as prose rather than under "Kernel error" (D67).
+ *
+ * The viewport keeps the last design that did build, which is deliberate — the
+ * message needs something to be read against — so the panel says so, because
+ * otherwise what is on screen looks like the answer.
+ */
+function showRefusal(message: string): void {
+  console.warn(`[browser-cad] refused: ${message}`);
+  statusEl.textContent = "Not built";
+  statusEl.dataset.state = "refused";
+  errorEl.textContent = `${message}\n\nThe last design that built is still on screen.`;
+  errorEl.dataset.kind = "refusal";
+  errorEl.hidden = false;
+}
+
 function clearError(): void {
   errorEl.hidden = true;
   errorEl.textContent = "";
   delete errorEl.dataset.kind;
   delete statusEl.dataset.state;
+}
+
+/**
+ * Volume for the status line.
+ *
+ * Thousands separated and at most two decimals: a 40 mm cube is 64,000 mm³, and
+ * three fixed decimals on that is six digits of noise. Small parts keep their
+ * precision, which is where it actually tells you something.
+ */
+function formatVolume(mm3: number): string {
+  return `${mm3.toLocaleString(undefined, { maximumFractionDigits: mm3 < 100 ? 3 : 2 })} mm³`;
 }
 
 /** Hand a generated file to the browser's downloader. */
@@ -120,6 +153,14 @@ let shapeCatalog: ShapeCatalogEntry[] = [];
 let formValid = true;
 /** Cleared when the kernel rejects a design, so export cannot run ahead of it. */
 let lastBuildSucceeded = false;
+/**
+ * Whether the panel is currently showing "this will not fit the bed".
+ *
+ * Tracked so the advice can be withdrawn when the design shrinks back under the
+ * bed, without a build also clearing a notice about something else — a refused
+ * file, say — that the user still needs to read.
+ */
+let bedAdviceShowing = false;
 
 function requestBuild(design: Design): void {
   // Only clear a previous build failure. A notice about a file or an autosave
@@ -350,7 +391,7 @@ worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       if (design) requestBuild(design);
       break;
     }
-    case "result":
+    case "result": {
       // A slower earlier build landing after a newer one would show stale
       // geometry; ignore anything we have already been overtaken by.
       if (message.requestId < newestShown) break;
@@ -361,11 +402,26 @@ worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
         showError("Could not render the shape", error);
         break;
       }
-      statusEl.textContent = `Volume: ${message.volumeMm3.toFixed(3)} mm³`;
+
+      /*
+       * Before the status line, not after: withdrawing a stale bed notice goes
+       * through `clearError`, which also clears the status line's state.
+       */
+      const advice = bedAdvice(message.sizeMm);
+      if (advice) {
+        showNotice(advice);
+        bedAdviceShowing = true;
+      } else if (bedAdviceShowing) {
+        clearError();
+        bedAdviceShowing = false;
+      }
+
+      statusEl.textContent = `${formatVolume(message.volumeMm3)} · ${describeSize(message.sizeMm)}`;
       statusEl.dataset.state = "done";
       lastBuildSucceeded = true;
       exportButton.disabled = !formValid;
       break;
+    }
     case "stl":
       try {
         download(message.filename, message.bytes, "model/stl");
@@ -382,10 +438,15 @@ worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       break;
     case "error":
       noteEl.textContent = "";
-      if (message.stack) console.error(message.stack);
-      showError("Kernel error", new Error(message.message));
-      // The viewport is deliberately left alone: the last design that did
-      // build stays on screen, so the error has something to be read against.
+      // The viewport is deliberately left alone in both cases: the last design
+      // that did build stays on screen, so the message has something to be read
+      // against.
+      if (message.kind === "refusal") {
+        showRefusal(message.message);
+      } else {
+        if (message.stack) console.error(message.stack);
+        showError("Kernel error", new Error(message.message));
+      }
       lastBuildSucceeded = false;
       exportButton.disabled = true;
       break;

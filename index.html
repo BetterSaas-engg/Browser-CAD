@@ -65,6 +65,11 @@
       #status[data-state="error"] {
         color: #ff8a8a;
       }
+      /* A design that will not build is not a failure: amber, like the panel
+         that explains it, rather than the red of something broken. */
+      #status[data-state="refused"] {
+        color: #e8b06a;
+      }
       header button {
         font: inherit;
         font-size: 0.78rem;
@@ -478,9 +483,13 @@
       }
 
       /* ---- footer ------------------------------------------------------- */
-      /* Two kinds of message share this panel. An error means the app failed
-         and the view may be stale; a notice means something was refused and
-         nothing changed. They should not look the same. */
+      /* Three kinds of message share this panel, and they should not look the
+         same. An *error* means the app or the kernel failed, and there is a
+         stack in the console. A *notice* means something was refused and the
+         design on screen is unchanged — a file that would not load, an autosave
+         that would not write. A *refusal* means this design cannot be built:
+         understood perfectly, declined, and the part on screen is the previous
+         one (D67). */
       #error {
         flex: none;
         margin: 0;
@@ -494,7 +503,8 @@
         max-height: 25vh;
         overflow: auto;
       }
-      #error[data-kind="notice"] {
+      #error[data-kind="notice"],
+      #error[data-kind="refusal"] {
         color: #ffe0bb;
         background: #352a1d;
         border-top-color: #d79a4e;

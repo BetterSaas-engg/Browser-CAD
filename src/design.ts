@@ -9,6 +9,7 @@
  *
  * Coordinates are millimetres, Z up, matching the kernel.
  */
+import { BED_SIZE_MM } from "./printer";
 import type { NumberParamSpec, ParamSpec, ParamValues } from "./shapes/shapeLibrary";
 
 export type Operation = "add" | "cut";
@@ -52,7 +53,7 @@ export const DESIGN_VERSION = 1;
  * direction, so a shape can sit anywhere on the bed — the design is re-seated
  * afterwards anyway, and the envelope is not checked as a whole.
  */
-export const POSITION_LIMIT_MM = 256;
+export const POSITION_LIMIT_MM = BED_SIZE_MM;
 
 /**
  * The placement fields, described the same way the shape library describes its

@@ -9,6 +9,8 @@ import { shapeById } from "../shapes/shapeLibrary";
 import type { ParamValues } from "../shapes/shapeLibrary";
 import type { Design, DesignItem } from "../design";
 import type { PartMesh } from "../mesh";
+import type { SizeMm } from "../printer";
+import { refuse } from "../refusal";
 import { assertShapeIsSound, findMeshProblem } from "./soundness";
 
 /**
@@ -30,9 +32,20 @@ export function toPartMesh(shape: Shape3D): PartMesh {
   };
 }
 
+/** The bounding box size of a built shape, in X, Y and Z. */
+function sizeOf(shape: Shape3D): SizeMm {
+  const [min, max] = shape.boundingBox.bounds;
+  return [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+}
+
 /** Everything the page needs from a shape. */
 export interface PartData {
   volumeMm3: number;
+  /**
+   * How big it came out. Read off the exact solid, not the mesh: it is what a
+   * caliper would find, and it is what decides whether the part fits the bed.
+   */
+  sizeMm: SizeMm;
   mesh: PartMesh;
 }
 
@@ -43,7 +56,7 @@ export interface PartData {
  */
 export function buildShape(shapeId: string, params: ParamValues): PartData {
   const shape = shapeById(shapeId).build(params);
-  return { volumeMm3: measureVolume(shape), mesh: toPartMesh(shape) };
+  return { volumeMm3: measureVolume(shape), sizeMm: sizeOf(shape), mesh: toPartMesh(shape) };
 }
 
 /** Build one item from the library and put it where the design says. */
@@ -70,10 +83,10 @@ function placeItem(item: DesignItem, index: number): Shape3D {
 export function buildDesignShape(design: Design): Shape3D {
   const items = design.items;
   if (items.length === 0) {
-    throw new Error("The design is empty. Add a shape to start.");
+    refuse("The design is empty. Add a shape to start.");
   }
   if (items[0].operation !== "add") {
-    throw new Error("The first item must be added, not cut — there is nothing to cut from yet.");
+    refuse("The first item must be added, not cut — there is nothing to cut from yet.");
   }
 
   let result = placeItem(items[0], 0);
@@ -86,7 +99,7 @@ export function buildDesignShape(design: Design): Shape3D {
     // item that emptied the part. An empty result is a Compound whose
     // boundingBox throws, so this has to happen before anything measures it.
     if (measureVolume(result) <= 0) {
-      throw new Error(
+      refuse(
         `Item ${i + 1} (${item.operation} ${item.shapeId}) removed everything. ` +
           "Nothing is left to show.",
       );
@@ -94,7 +107,7 @@ export function buildDesignShape(design: Design): Shape3D {
   }
 
   if (measureVolume(result) <= 0) {
-    throw new Error("The design came out empty.");
+    refuse("The design came out empty.");
   }
 
   // Re-seat on the bed. Items are positioned relative to each other; where the
@@ -119,11 +132,11 @@ export function buildDesign(design: Design): PartData {
   // see rather than for what the kernel believes.
   const problem = findMeshProblem(mesh);
   if (problem) {
-    throw new Error(
+    refuse(
       `This design built a solid, but its surface is not sound: ${problem}. ` +
         "It has not been shown or exported.",
     );
   }
 
-  return { volumeMm3: measureVolume(shape), mesh };
+  return { volumeMm3: measureVolume(shape), sizeMm: sizeOf(shape), mesh };
 }

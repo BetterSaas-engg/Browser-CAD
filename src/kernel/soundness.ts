@@ -23,6 +23,7 @@
 import { getOC } from "replicad";
 import type { Shape3D } from "replicad";
 import type { PartMesh } from "../mesh";
+import { refuse } from "../refusal";
 
 /**
  * How finely to match vertices when welding the mesh.
@@ -137,11 +138,14 @@ export function findMeshProblem(mesh: PartMesh): string | null {
  *
  * `where` names the item when there is one to name, because "item 2" is the
  * difference between a message you can act on and one you can only stare at.
+ *
+ * A refusal rather than a failure: the kernel did its job and the answer is that
+ * this geometry is not sound. Changing the design is what fixes it.
  */
 export function assertShapeIsSound(shape: Shape3D, where: string): void {
   const problem = findShapeProblem(shape);
   if (problem) {
-    throw new Error(
+    refuse(
       `${where} did not build a valid solid: ${problem}. ` +
         "It has not been shown or exported, because the result would not be printable.",
     );

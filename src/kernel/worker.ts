@@ -14,19 +14,34 @@ import { designStl } from "./stl";
 import { catalog } from "../shapes/shapeLibrary";
 import { loadBundledFonts } from "../shapes/bundledFonts";
 import { meshBuffers } from "../mesh";
+import { isRefusal } from "../refusal";
 import type { ShapeCatalogEntry } from "../shapes/shapeLibrary";
 import type { Design } from "../design";
 import type { PartMesh } from "../mesh";
+import type { SizeMm } from "../printer";
 
 export type WorkerRequest =
   | { type: "build"; requestId: number; design: Design }
   | { type: "exportStl"; design: Design };
 
+/**
+ * Why something did not happen.
+ *
+ * - `refusal` — the design asks for something that cannot be built, and the
+ *   message says what and usually how to fix it. Nothing is broken.
+ * - `failure` — the kernel or our own code fell over. There is a stack, and it
+ *   is ours to fix.
+ *
+ * Decided here rather than in the page, because `instanceof` does not survive
+ * `postMessage` (D67).
+ */
+export type ErrorKind = "refusal" | "failure";
+
 export type WorkerResponse =
   | { type: "ready"; catalog: ShapeCatalogEntry[] }
-  | { type: "result"; requestId: number; volumeMm3: number; mesh: PartMesh }
+  | { type: "result"; requestId: number; volumeMm3: number; sizeMm: SizeMm; mesh: PartMesh }
   | { type: "stl"; filename: string; bytes: ArrayBuffer }
-  | { type: "error"; message: string; stack?: string };
+  | { type: "error"; kind: ErrorKind; message: string; stack?: string };
 
 /**
  * Vite's tsconfig uses the DOM lib, which types the global `self` as a Window.
@@ -46,10 +61,23 @@ function flatten(error: unknown): { message: string; stack?: string } {
   return { message: String(error) };
 }
 
+/**
+ * Report something that did not work.
+ *
+ * A refusal travels on its own, without the `context` prefix and without a
+ * stack: its message is already written for the person reading it, and
+ * "Could not build the design: The text is only spaces" says the same thing
+ * twice, the second time more usefully. A failure keeps both.
+ */
 function fail(context: string, error: unknown): void {
+  if (isRefusal(error)) {
+    console.warn(`[kernel worker] refused: ${error.message}`);
+    ctx.postMessage({ type: "error", kind: "refusal", message: error.message });
+    return;
+  }
   console.error(`[kernel worker] ${context}:`, error);
   const { message, stack } = flatten(error);
-  ctx.postMessage({ type: "error", message: `${context}: ${message}`, stack });
+  ctx.postMessage({ type: "error", kind: "failure", message: `${context}: ${message}`, stack });
 }
 
 // Start loading the 23 MB WASM build immediately; the page is already showing
@@ -75,12 +103,12 @@ ctx.onmessage = async (event) => {
     await kernelReady;
     switch (request?.type) {
       case "build": {
-        const { volumeMm3, mesh } = buildDesign(request.design);
+        const { volumeMm3, sizeMm, mesh } = buildDesign(request.design);
         // Hand the mesh buffers over rather than cloning them; the worker has
         // no further use for them. The request id goes back out so the page can
         // drop results for edits the user has already typed past.
         ctx.postMessage(
-          { type: "result", requestId: request.requestId, volumeMm3, mesh },
+          { type: "result", requestId: request.requestId, volumeMm3, sizeMm, mesh },
           meshBuffers(mesh),
         );
         break;

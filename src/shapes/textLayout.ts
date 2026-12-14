@@ -25,6 +25,7 @@ import { SYMBOLS, symbolFor } from "./symbols";
 import type { SymbolDef } from "./symbols";
 import { drawOutline, placedByHeight } from "./drawOutline";
 import { outlineBounds } from "../svg/outline";
+import { refuse } from "../refusal";
 
 /**
  * Longest string the Text shape accepts.
@@ -47,6 +48,10 @@ export const TEXT_MAX_LENGTH = 80;
  * lacks: it substitutes `.notdef`, which in both bundled fonts is a filled
  * rectangle. The silent outcome is not a missing letter but a printed block,
  * and the first place you would notice is the bed.
+ *
+ * A refusal, not a failure: this is the app telling you about a typo, and it
+ * used to be reported under the heading "Kernel error" as though OpenCascade had
+ * crashed (D67).
  */
 export function assertTextIsDrawable(text: string, fontId: string): void {
   const def = fontDef(fontId);
@@ -57,7 +62,7 @@ export function assertTextIsDrawable(text: string, fontId: string): void {
   const characters = [...text];
   for (const [index, character] of characters.entries()) {
     if (symbolFor(character) || fontHasGlyph(font, character)) continue;
-    throw new Error(
+    refuse(
       `${def.label} has no glyph for ${describe(character)}, ` +
         `character ${index + 1} of ${characters.length}, ` +
         `and it is not one of the symbols this app draws (${SYMBOLS.map((s) => s.character).join(" ")}). ` +
@@ -153,12 +158,12 @@ function walkLine(
   letterHeightMm: number,
   fontId: string,
 ): { placed: Placed[]; ink: InkBox; emSize: number } {
-  if (text.length === 0) throw new Error("The text is empty. Type something to build.");
+  if (text.length === 0) refuse("The text is empty. Type something to build.");
   if (text.trim().length === 0) {
-    throw new Error("The text is only spaces, so there is no geometry to build.");
+    refuse("The text is only spaces, so there is no geometry to build.");
   }
   if (text.length > TEXT_MAX_LENGTH) {
-    throw new Error(`The text is ${text.length} characters long; the limit is ${TEXT_MAX_LENGTH}.`);
+    refuse(`The text is ${text.length} characters long; the limit is ${TEXT_MAX_LENGTH}.`);
   }
   assertTextIsDrawable(text, fontId);
 
@@ -199,7 +204,7 @@ function walkLine(
     const { symbol } = run;
     const bounds = outlineBounds(symbol.outline);
     if (!(bounds.height > 0 && bounds.width > 0)) {
-      throw new Error(`The ${symbol.label.toLowerCase()} symbol has no size to draw.`);
+      refuse(`The ${symbol.label.toLowerCase()} symbol has no size to draw.`);
     }
 
     const heightMm = letterHeightMm * symbol.capHeightRatio;
@@ -217,7 +222,7 @@ function walkLine(
     penX += widthMm + 2 * sideBearingMm;
   }
 
-  if (ink.isEmpty) throw new Error("This text has nothing to draw.");
+  if (ink.isEmpty) refuse("This text has nothing to draw.");
   return { placed, ink, emSize };
 }
 
@@ -255,7 +260,7 @@ export function layOutText(text: string, letterHeightMm: number, fontId: string)
     }
   }
 
-  if (pieces.length === 0) throw new Error("This text has nothing to draw.");
+  if (pieces.length === 0) refuse("This text has nothing to draw.");
 
   let drawing = pieces[0];
   for (const piece of pieces.slice(1)) drawing = drawing.fuse(piece);

@@ -18,9 +18,14 @@ import { HEART_OUTLINE } from "../svg/heart";
 import { DEFAULT_FONT_ID, FONTS } from "./fonts";
 import { TEXT_MAX_LENGTH, layOutText, measureText } from "./textLayout";
 import { centredBySize, drawOutline } from "./drawOutline";
+import { BED_SIZE_MM } from "../printer";
 
-/** Bambu Lab A1 build volume. Nothing larger is worth modelling here. */
-export const MAX_MM = 256;
+/**
+ * Largest dimension any parameter accepts: the bed, since nothing larger is
+ * worth modelling here. One number, named once in `printer.ts`, so the limit on
+ * a parameter and the advice about a part that will not fit cannot drift apart.
+ */
+export const MAX_MM = BED_SIZE_MM;
 
 /**
  * Smallest dimension we accept. Below one nozzle width there is nothing to
