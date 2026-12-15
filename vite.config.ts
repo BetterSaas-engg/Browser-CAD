@@ -19,6 +19,15 @@ export default defineConfig(({ mode }) => ({
   plugins: [aiDesignPlugin(loadEnv(mode, process.cwd(), ""))],
   test: {
     /*
+     * Named explicitly, because two test runners now share this repo.
+     *
+     * Vitest's default pattern takes `*.spec.ts` as well, which would collect
+     * the Playwright specs in `tests/browser` — they would fail on an import of
+     * `@playwright/test`, or worse, half-run. The split is by suffix:
+     * `.test.ts` is Vitest's, `.spec.ts` is Playwright's.
+     */
+    include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
+    /*
      * Thirty seconds, not Vitest's five.
      *
      * Five is a sensible default for unit tests; these drive a CAD kernel.

@@ -1,0 +1,92 @@
+# Build and test on every push and pull request.
+#
+# Why this exists: every bug AK has reported so far was one a machine could
+# have caught — a tree that did not compile, a page that did not boot, a
+# sidebar that disagreed with the viewport. Running the suite on his laptop
+# only proves it passed on his laptop, after I remembered to run it.
+#
+# Two jobs, because they fail for different reasons and a single red tick
+# would hide which. `check` is the fast one: types, units, geometry. `browser`
+# boots the real app in Chromium and is slower because it downloads one.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A second push to the same branch makes the first run pointless.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Types, build and tests
+    runs-on: ubuntu-latest
+    # The kernel tests load a 23 MB OpenCascade WASM and build real solids;
+    # the default 360 minutes is a runaway, 20 is a hang.
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Matching the laptop. Node 24 is the LTS line this is developed on,
+          # and the one `npm run build` is known to work under.
+          node-version: 24
+          cache: npm
+
+      # `ci`, not `install`: it installs exactly what the lockfile says and
+      # fails if package.json has drifted from it, which is the behaviour you
+      # want on a build machine.
+      - run: npm ci
+
+      # tsc over both configs, then the Vite build. Keeping this before the
+      # tests means a type error is reported as a type error rather than as
+      # forty confusing test failures.
+      - run: npm run build
+
+      - run: npm test
+
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+
+      # The browser is ~130 MB and changes only when Playwright does, so it is
+      # keyed on the installed version rather than on the lockfile.
+      - name: Resolve Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/cache@v4
+        id: browser-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}
+
+      # `--with-deps` pulls the shared libraries headless Chromium needs on a
+      # bare Ubuntu image. Those are outside the cached directory, so this runs
+      # even on a cache hit — it is quick when the browser is already there.
+      - run: npx playwright install --with-deps chromium
+
+      - run: npm run test:browser
+
+      # The trace is the whole point of a browser test failing in CI: without
+      # it you get "expected visible, got hidden" and no way to see the page.
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

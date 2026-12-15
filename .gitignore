@@ -40,3 +40,8 @@ dist-bundle-check
 # with local paths in them.
 .claude/settings.local.json
 .compare-views/
+
+# Playwright: the HTML report and its raw results. CI uploads the report as
+# an artifact; locally it is regenerated on every run.
+playwright-report/
+test-results/

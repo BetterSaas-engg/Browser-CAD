@@ -169,10 +169,21 @@ try {
  *    for the page to terminate the worker (D70).
  *  - **Exporting.** The same, but the export tessellates five times finer than
  *    the display, so it is allowed considerably longer.
+ *
+ * These were 30 s and 120 s until a browser test watched the shoe-sole sample
+ * get killed mid-build and the kernel restarted under it — the app aborting a
+ * design it ships. Measured: 7.9 s to build and 2.2 s to mesh in Node, 14.4 s
+ * in an idle headless Chromium, and over 30 s on a machine running the rest of
+ * the suite at the same time. A shared CI runner is slower again.
+ *
+ * Being patient is nearly free here and being impatient is not. The kernel is
+ * in a worker, so a long wait never freezes the page; the cost of 90 s is that
+ * a genuinely hung script is called out a minute later than it might have been.
+ * The cost of 30 s was a legitimate part dying on a loaded machine. See D90.
  */
 const KERNEL_LOAD_TIMEOUT_MS = 60_000;
-const BUILD_TIMEOUT_MS = 30_000;
-const EXPORT_TIMEOUT_MS = 120_000;
+const BUILD_TIMEOUT_MS = 90_000;
+const EXPORT_TIMEOUT_MS = 240_000;
 
 let worker = startWorker();
 /** True once the catalogue has arrived, so a restart does not rebuild the UI. */
@@ -215,8 +226,15 @@ const pendingTrials = new Map<number, (result: { ok: true } | { ok: false; probl
 /** Scripts the worker is rendering a mesh of, for the review round (D88). */
 const pendingMeshes = new Map<number, (mesh: PartMesh | null) => void>();
 
-/** How long a rehearsal gets before it is written off. */
-const TRY_SCRIPT_TIMEOUT_MS = 30_000;
+/**
+ * How long a rehearsal gets before it is written off.
+ *
+ * The same budget a real build gets, for the same reason (D90): a script Claude
+ * wrote can be every bit as heavy as one of the samples, and rejecting a design
+ * that merely took a while to build would send it back to be "fixed" when there
+ * was nothing wrong with it.
+ */
+const TRY_SCRIPT_TIMEOUT_MS = 90_000;
 
 /**
  * Ask the worker to build a script and hand back its mesh.

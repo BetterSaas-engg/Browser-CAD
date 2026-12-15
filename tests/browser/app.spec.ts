@@ -1,0 +1,210 @@
+/**
+ * The app, in a real browser.
+ *
+ * Everything else in this repo tests a module. These test the thing AK opens:
+ * one Chromium, one real OpenCascade, one real worker, one real canvas. The
+ * reason they exist is that every bug he has reported was invisible to the unit
+ * tests — a page stuck on "Starting…", a sidebar showing a design that was not
+ * on screen. Twice I replied that the logic tests passed. Twice he was right.
+ *
+ * The rule these follow: assert on what a person can see. The status line, the
+ * sidebar's contents, the panel at the bottom, the pixels in the viewport.
+ */
+import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { clayFraction, decodePng } from "./pixels";
+
+/** A sample, by name, as an absolute path for `setInputFiles`. */
+const sample = (name: string): string =>
+  fileURLToPath(new URL(`../../samples/${name}`, import.meta.url));
+
+/** The status line once a build has landed: a volume, then the size. */
+const BUILT = /mm³/;
+
+/**
+ * Open the app and wait for the first part to be on screen.
+ *
+ * The chain being waited on is the whole app: the module graph loads, the
+ * worker starts, 23 MB of WebAssembly arrives, the default design builds, and
+ * the mesh comes back. Any break in it leaves the status line somewhere else,
+ * so one assertion covers a lot.
+ */
+async function boot(page: import("@playwright/test").Page): Promise<void> {
+  // Said out loud, so a failure here reads as "the app did not boot" rather
+  // than as a mysterious timeout on whatever the test asserted first.
+  const problems: string[] = [];
+  page.on("pageerror", (error) => problems.push(String(error)));
+
+  await page.goto("/");
+  await expect(page.locator("#status")).toHaveText(BUILT, { timeout: 90_000 });
+  expect(problems, "the page threw while starting up").toEqual([]);
+}
+
+test.describe("starting up", () => {
+  test("boots, builds the default design and draws it", async ({ page }) => {
+    await boot(page);
+
+    // The viewport is a canvas with real size, not a zero-by-zero element.
+    const canvas = page.locator("#viewport canvas");
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    expect(box?.width ?? 0).toBeGreaterThan(200);
+    expect(box?.height ?? 0).toBeGreaterThan(200);
+
+    // Nothing is wrong, and the part can be exported.
+    await expect(page.locator("#error")).toBeHidden();
+    await expect(page.locator("#export-stl")).toBeEnabled();
+
+    // And the part is actually on screen. This is the assertion the status line
+    // cannot make: a mesh that never reached three.js, a material that failed
+    // to compile, or a camera pointing at nothing would all still report a
+    // volume up there.
+    const shot = decodePng(await canvas.screenshot());
+    expect(clayFraction(shot), "the viewport shows no part").toBeGreaterThan(0.01);
+  });
+
+  test("the sidebar opens on the shapes lane with an item in it", async ({ page }) => {
+    await boot(page);
+    await expect(page.locator("#lane-shapes")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#controls #item-list")).toBeVisible();
+    await expect(page.locator("#controls #script-source")).toHaveCount(0);
+  });
+});
+
+test.describe("opening a design", () => {
+  /*
+   * The bug AK reported twice.
+   *
+   * After Open loads a .js file the design is a script, so the sidebar must be
+   * the script editor. It showed the item list instead — a design that was not
+   * the one on screen. The unit tests for the switcher passed the whole time,
+   * which is why this one is here and not there.
+   */
+  test("a .js file switches the sidebar to the script it is showing", async ({ page }) => {
+    await boot(page);
+
+    await page.locator("#design-file").setInputFiles(sample("shoe-sole.js"));
+
+    // The script is in the editor...
+    const source = page.locator("#controls #script-source");
+    await expect(source).toBeVisible();
+    await expect(source).toHaveValue(/loft/);
+    // ...the item list is gone, not merely hidden behind it...
+    await expect(page.locator("#controls #item-list")).toHaveCount(0);
+    // ...and the tab agrees with both.
+    await expect(page.locator("#lane-script")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#lane-shapes")).toHaveAttribute("aria-pressed", "false");
+
+    // The sole is 285 mm long, which is the part being on screen rather than
+    // just the editor having text in it.
+    await expect(page.locator("#status")).toHaveText(/285/, { timeout: 60_000 });
+    await expect(page.locator("#note")).toHaveText(/shoe-sole\.js/);
+  });
+
+  test("a blended part built by the mesh kernel reaches the screen", async ({ page }) => {
+    /*
+     * The mesh kernel's own browser gap.
+     *
+     * A blended body comes from Manifold, not OpenCascade, and carries no edge
+     * lines (D85) — so the wireframe that makes an exact solid obviously
+     * present is absent here. Nobody had watched one render. If `showPart` were
+     * handed a mesh it could not use, the status line would still read a
+     * volume and the viewport would be empty.
+     */
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("cartoon-dog.js"));
+
+    await expect(page.locator("#status")).toHaveText(BUILT, { timeout: 90_000 });
+    await expect(page.locator("#error")).toBeHidden();
+
+    const shot = decodePng(await page.locator("#viewport canvas").screenshot());
+    expect(clayFraction(shot), "the blended part is not on screen").toBeGreaterThan(0.01);
+  });
+
+  test("a file that will not load leaves the design alone and says so", async ({ page }) => {
+    await boot(page);
+    const before = await page.locator("#status").textContent();
+
+    await page.locator("#design-file").setInputFiles({
+      name: "broken.json",
+      mimeType: "application/json",
+      buffer: Buffer.from("{ not json"),
+    });
+
+    // A notice, not an error: nothing has broken, the file was simply not usable.
+    const panel = page.locator("#error");
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute("data-kind", "notice");
+    await expect(panel).toContainText("broken.json");
+    // And the part on screen is untouched.
+    await expect(page.locator("#status")).toHaveText(before ?? "");
+  });
+});
+
+test.describe("refusing a design", () => {
+  test("says a design cannot be built without calling it a crash", async ({ page }) => {
+    await boot(page);
+
+    // Into the script lane, which throws the shapes away and asks first.
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#lane-script").click();
+    await expect(page.locator("#controls #script-source")).toBeVisible();
+
+    // A script that runs fine and returns something that is not a solid: the
+    // app understood it perfectly and declines. That is a refusal, not a bug.
+    await page.locator("#script-source").fill("return 42;");
+
+    const panel = page.locator("#error");
+    await expect(panel).toBeVisible({ timeout: 60_000 });
+    await expect(panel).toHaveAttribute("data-kind", "refusal");
+    await expect(panel).toContainText("rather than a solid");
+    // Amber, and never "Kernel error".
+    await expect(panel).not.toContainText("Kernel error");
+    await expect(page.locator("#status")).toHaveText("Not built");
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "refused");
+    // Nothing half-built can be exported.
+    await expect(page.locator("#export-stl")).toBeDisabled();
+  });
+
+  test("recovers when the script is fixed", async ({ page }) => {
+    await boot(page);
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#lane-script").click();
+
+    await page.locator("#script-source").fill("return 42;");
+    await expect(page.locator("#status")).toHaveText("Not built", { timeout: 60_000 });
+
+    await page.locator("#script-source").fill("return box(20, 20, 20);");
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+    await expect(page.locator("#error")).toBeHidden();
+    await expect(page.locator("#export-stl")).toBeEnabled();
+  });
+});
+
+test.describe("exporting", () => {
+  test("writes an STL a slicer could read", async ({ page }) => {
+    await boot(page);
+
+    const downloading = page.waitForEvent("download");
+    await page.locator("#export-stl").click();
+    const download = await downloading;
+
+    expect(download.suggestedFilename()).toMatch(/\.stl$/);
+    const path = await download.path();
+    expect(path).toBeTruthy();
+    const bytes = readFileSync(path!);
+
+    /*
+     * Binary STL: 80 bytes of header nobody reads, a triangle count, then 50
+     * bytes per triangle. Checking the length against the count is what catches
+     * a truncated or half-written file — a plausible-looking header over bytes
+     * that stop early.
+     */
+    const triangles = bytes.readUInt32LE(80);
+    expect(triangles).toBeGreaterThan(10);
+    expect(bytes.length).toBe(84 + triangles * 50);
+
+    await expect(page.locator("#note")).toHaveText(/Saved .*\.stl/);
+  });
+});

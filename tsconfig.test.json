@@ -18,7 +18,14 @@
   "compilerOptions": {
     "types": ["vite/client", "node"]
   },
-  /* Everything, including what tsconfig.json leaves out. */
-  "include": ["src"],
+  /*
+   * Everything that runs in Node, including what tsconfig.json leaves out.
+   *
+   * `tests` is the Playwright suite and the screenshot decoder it leans on.
+   * They are as much code as anything in `src` — the decoder is the only reason
+   * "the part is on screen" means anything — so they are type-checked by
+   * `npm run build` alongside it.
+   */
+  "include": ["src", "tests", "playwright.config.ts"],
   "exclude": []
 }
