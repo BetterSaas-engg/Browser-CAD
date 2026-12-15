@@ -142,6 +142,64 @@ test.describe("opening a design", () => {
   });
 });
 
+test.describe("printability", () => {
+  test("reports on the part on screen, with every check", async ({ page }) => {
+    await boot(page);
+
+    const panel = page.locator("#printability");
+    await expect(panel).toBeVisible();
+    // The default design is a sensible plate, so the summary is the quiet one.
+    await expect(page.locator("#printability-summary")).toHaveText("Printability: nothing to flag");
+    await expect(panel).toHaveAttribute("data-worst", "ok");
+
+    // Collapsed by default; the detail is there when it is opened.
+    await page.locator("#printability-summary").click();
+    const checks = page.locator("#printability-checks li");
+    await expect(checks).toHaveCount(6);
+    await expect(checks.nth(0)).toContainText("Fits the bed");
+    await expect(checks.nth(2)).toContainText("without support");
+    await expect(checks.nth(5)).toContainText("of PLA");
+  });
+
+  test("warns about a part the machine will struggle with", async ({ page }) => {
+    await boot(page);
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#lane-script").click();
+
+    // A tall, thin, sharp-edged spike: little on the bed, far taller than it is
+    // wide, and a wall well under two nozzle widths.
+    await page.locator("#script-source").fill("return box(0.6, 20, 90);");
+    await expect(page.locator("#status")).toHaveText(/mm³/, { timeout: 60_000 });
+
+    const panel = page.locator("#printability");
+    await expect(panel).toHaveAttribute("data-worst", "warning");
+    await expect(page.locator("#printability-summary")).toContainText("warning");
+
+    await page.locator("#printability-summary").click();
+    const text = await page.locator("#printability-checks").textContent();
+    expect(text).toMatch(/Thinnest wall is 0\.60 mm/);
+    expect(text).toMatch(/taller than it is wide/);
+  });
+
+  test("stays open once opened, through a rebuild", async ({ page }) => {
+    /*
+     * A rebuild happens on every keystroke. A panel that sprang open each time,
+     * or snapped shut while being read, would be unusable — so the open state
+     * is the user's and the report is replaced underneath it.
+     */
+    await boot(page);
+    await page.locator("#printability-summary").click();
+    await expect(page.locator("#printability")).toHaveAttribute("open", "");
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#lane-script").click();
+    await page.locator("#script-source").fill("return box(30, 30, 30);");
+    await expect(page.locator("#printability-checks")).toContainText("27.0 cm³", { timeout: 60_000 });
+
+    await expect(page.locator("#printability")).toHaveAttribute("open", "");
+  });
+});
+
 test.describe("importing a mesh", () => {
   test("repairs a broken STL, shows it, and says what it did", async ({ page }) => {
     await boot(page);

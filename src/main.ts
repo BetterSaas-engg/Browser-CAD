@@ -22,6 +22,8 @@ import { createLaneSwitcher } from "./ui/lanes";
 import { renderNote } from "./ui/richText";
 import { renderViews } from "./ui/snapshot";
 import { describeCost, totalUsage } from "./ai/cost";
+import { summarise } from "./print/printability";
+import type { PrintReport } from "./print/printability";
 import { scriptFromItems } from "./script/fromItems";
 import { generateDesign } from "./ai/generateDesign";
 import type { ReviewOutcome } from "./ai/generateDesign";
@@ -68,6 +70,10 @@ const aiDetails = requireElement("#ai-details") as HTMLDetailsElement;
 const aiRaw = requireElement("#ai-raw");
 /** What the last generation cost, from the API's own token counts. */
 const aiCost = requireElement("#ai-cost");
+/** Whether the A1 can make what is on screen (D94). */
+const printabilityEl = requireElement("#printability") as HTMLDetailsElement;
+const printabilitySummary = requireElement("#printability-summary");
+const printabilityChecks = requireElement("#printability-checks");
 
 /** Surface failures on the page as well as in the console — never swallow. */
 function showError(context: string, error: unknown): void {
@@ -769,6 +775,34 @@ function describeReview(review: ReviewOutcome | undefined): string {
   }
 }
 
+/**
+ * Show the printability report for the part on screen.
+ *
+ * Every check every time, including the ones that passed: "no overhang steeper
+ * than 45°" is worth reading before a four-hour print, and a panel that only
+ * ever listed problems would leave you wondering whether it had looked.
+ *
+ * Whether it is *open* is left alone deliberately. A rebuild happens on every
+ * keystroke, and a panel that sprang open each time — or snapped shut while
+ * being read — would be unusable.
+ */
+function showPrintability(report: PrintReport): void {
+  printabilitySummary.textContent = summarise(report);
+  printabilityEl.dataset.worst = report.worst;
+
+  printabilityChecks.replaceChildren(
+    ...report.checks.map((check) => {
+      const item = document.createElement("li");
+      item.dataset.severity = check.severity;
+      // textContent, not innerHTML: these messages are assembled from the
+      // part's own numbers, and a filename could be in one of them.
+      item.textContent = check.message;
+      return item;
+    }),
+  );
+  printabilityEl.hidden = false;
+}
+
 /** What the generation cost, from the tokens the API reported. */
 function showCost(usage: { inputTokens: number; outputTokens: number }[]): void {
   if (usage.length === 0) {
@@ -996,6 +1030,8 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
         clearError();
         bedAdviceShowing = false;
       }
+
+      showPrintability(message.printability);
 
       statusEl.textContent = `${formatVolume(message.volumeMm3)} · ${describeSize(message.sizeMm)}`;
       statusEl.dataset.state = "done";

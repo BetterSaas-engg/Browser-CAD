@@ -668,6 +668,70 @@
         min-width: 0;
       }
 
+      /* ---- printability -------------------------------------------------- */
+      #printability {
+        flex: none;
+        font-size: 0.7rem;
+        padding: 0.4rem 0.75rem 0.6rem;
+        border-top: 1px solid #333a42;
+        /* However much it has to say, it never takes the sidebar over: the
+           controls above it are the thing being used. */
+        max-height: 40%;
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      #printability-summary {
+        cursor: pointer;
+        font-weight: 600;
+        color: #9aa3ad;
+        list-style-position: outside;
+      }
+      /* The summary carries the worst severity in the report, so the colour is
+         readable without opening it. */
+      #printability[data-worst="warning"] #printability-summary {
+        color: #e8b06a;
+      }
+      #printability[data-worst="advice"] #printability-summary {
+        color: #c8ced5;
+      }
+      #printability[data-worst="ok"] #printability-summary {
+        color: #7fd1a0;
+      }
+      #printability-checks {
+        list-style: none;
+        margin: 0.4rem 0 0;
+        padding: 0;
+      }
+      #printability-checks li {
+        line-height: 1.35;
+        margin-bottom: 0.35rem;
+        padding-left: 0.85rem;
+        position: relative;
+        color: #9aa3ad;
+      }
+      /* A mark in the margin rather than an icon font: one character, no
+         download, and it still reads in a screen reader as part of the text. */
+      #printability-checks li::before {
+        position: absolute;
+        left: 0;
+        font-weight: 700;
+      }
+      #printability-checks li[data-severity="ok"]::before {
+        content: "✓";
+        color: #7fd1a0;
+      }
+      #printability-checks li[data-severity="advice"]::before {
+        content: "·";
+        color: #7d8793;
+      }
+      #printability-checks li[data-severity="warning"]::before {
+        content: "!";
+        color: #e8b06a;
+      }
+      #printability-checks li[data-severity="warning"] {
+        color: #e8b06a;
+      }
+
       /* ---- viewport ----------------------------------------------------- */
       #viewport {
         flex: 1 1 auto;
@@ -806,6 +870,15 @@
             title="Shown when a mesh has been imported. Use Open to import one.">Imported</button>
         </div>
         <div id="controls"></div>
+        <!-- Whether the machine can make what is on screen. Below the scrolling
+             controls and outside them, because it is about the part rather than
+             about whichever lane built it — so it stays put when the lane
+             changes, and the lane switcher never has to clear it. Collapsed by
+             default: the summary line is the part worth glancing at. -->
+        <details id="printability" hidden>
+          <summary id="printability-summary">Printability</summary>
+          <ul id="printability-checks"></ul>
+        </details>
       </div>
       <div id="viewport"></div>
     </main>

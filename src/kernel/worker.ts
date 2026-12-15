@@ -13,6 +13,8 @@ import { buildDesign, buildScriptShape, toPartMesh } from "./build";
 import { bodyDisplayMesh } from "../organic/body";
 import { exportDesign } from "./exportDesign";
 import type { ExportFormat } from "./exportFormats";
+import { checkPrintability } from "../print/printability";
+import type { PrintReport } from "../print/printability";
 import { catalog } from "../shapes/shapeLibrary";
 import { loadBundledFonts } from "../shapes/bundledFonts";
 import { loadManifold } from "../organic/loadManifold";
@@ -87,6 +89,15 @@ export type WorkerResponse =
       sizeMm: SizeMm;
       /** The part's outline on the bed, for the fit advice (D78). */
       footprint: Footprint;
+      /**
+       * Whether the machine can make this, checked against the A1 (D94).
+       *
+       * Worked out here rather than in the page because it is arithmetic over
+       * the triangles, and the worker is the only place that has them before
+       * they are handed across. It travels with the result so the panel can
+       * never be describing a part other than the one in the viewport.
+       */
+      printability: PrintReport;
       mesh: PartMesh;
       /** What a script declared and said. Absent for a design built from items. */
       declared?: DeclaredParam[];
@@ -170,11 +181,22 @@ ctx.onmessage = async (event) => {
     switch (request?.type) {
       case "build": {
         const { volumeMm3, sizeMm, footprint, mesh, declared, notes } = buildDesign(request.design);
+        const printability = checkPrintability({ mesh, sizeMm, volumeMm3, footprint });
         // Hand the mesh buffers over rather than cloning them; the worker has
         // no further use for them. The request id goes back out so the page can
         // drop results for edits the user has already typed past.
         ctx.postMessage(
-          { type: "result", requestId: request.requestId, volumeMm3, sizeMm, footprint, mesh, declared, notes },
+          {
+            type: "result",
+            requestId: request.requestId,
+            volumeMm3,
+            sizeMm,
+            footprint,
+            printability,
+            mesh,
+            declared,
+            notes,
+          },
           meshBuffers(mesh),
         );
         break;

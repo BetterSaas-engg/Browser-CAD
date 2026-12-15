@@ -1029,3 +1029,34 @@ Open now takes `.stl` and `.3mf` as well as `.json` and `.js`. The file is read,
 **`samples/broken-cube.stl` ships as a demonstration**: a 20 mm cube wound inside out, with a duplicated face, two zero-area triangles and one face turned against its neighbours. A test pins both halves — that the faults are still in the file, and that what comes out is still a 20 mm cube — because a sample that quietly became clean would be a worse demonstration than none.
 
 **The limit is 500,000 triangles**, refused with the numbers. Every triangle costs memory three times over: in the repaired mesh, in the Manifold built from it, and in the buffers the viewport uploads.
+
+## D94 — A printability panel, answering the question the app was not (2026-12-15)
+
+Everything the app said about a part was about the part: its volume, its size, whether it is a sound solid. None of that is the question a person has before spending four hours and thirty grams of filament, which is *will the machine make this*. The slicer answers it, eventually, after exporting and dragging the file across — and then only some of it.
+
+Six checks, each with the number that decided it, computed in the worker from the triangles and sent with every build.
+
+| Check | Threshold | Why that number |
+|---|---|---|
+| Bed | 256 mm, via the real footprint | Already existed (D78); folded in so there is one place to look. |
+| Thin walls | 0.8 mm | Two passes of a 0.4 mm nozzle. One pass is a fragile bead that the slicer may drop entirely. |
+| Overhangs | 45° from vertical | Each layer is then offset by half a line width, so every new line still has half of itself supported. |
+| Bed adhesion | 400 mm² | Roughly where a part starts posting itself across the room on an A1, whose bed throws it back and forth on every Y move. |
+| Stability | 5 × taller than wide | A lever on its own adhesion, on a bedslinger. |
+| Material | — | Volume × 1.24 g/cm³. Information, never a concern. |
+
+**Thin walls are measured by ray casting**, because Manifold has no 3D erosion (`offset` is 2D only, on `CrossSection`) and `minGap` compares two solids rather than one with itself. From the middle of each sampled triangle, inwards along its own normal, to whatever surface it meets: that distance is the local thickness. Not a medial axis — a true thickness field measures the largest sphere that fits — but for a wall, a web or a pin, which is what actually goes wrong, the two agree.
+
+- **Rays are bounded at 6 mm**, fifteen nozzle widths. Nothing past that is a thin-wall problem, and the bound is what makes the spatial index cheap: grid cells are exactly one ray long, so the cells a ray's own bounding box touches are the only places a hit can be — at most eight, gathered and tested directly, with no grid traversal to write.
+- **At most 4,000 rays.** A 200,000-triangle import would otherwise cast 200,000 on every keystroke, and the answer barely moves: thin regions are many triangles wide, so a sample dense enough to land on a wall at all lands on it repeatedly. Thin *area* is scaled by the stride, so a sampled mesh does not under-report it.
+
+**Two calibrations were wrong on the first pass, and the tests caught both.**
+
+1. **A flat ceiling in mid-air read as "advice".** The severity was a share of total surface area, and 400 mm² of roof over thin air on an otherwise sensible part is 6% of its area and 100% of the reason it fails. Faces within 20° of horizontal are now counted separately from the general overhang total, and more than a 5 × 5 mm patch of them is a warning whatever share it is. A small flat ceiling is a worse problem than a large gentle slope.
+2. **A part standing on 100 mm² read as "advice"** because the warning threshold was a quarter of 400 and the comparison was exclusive. Under 2 cm² is precarious, not merely worth noting, so the warning line is now half the threshold.
+
+**A face sitting on the bed is never an overhang**, however flat it is — it is held up by the bed. Without the height test every flat-bottomed part in existence would be reported as a 0° overhang, which is the obvious bug in the obvious implementation and has its own test.
+
+**Nothing here blocks a build or an export.** A part that needs support still prints; a part that will come loose still prints, sometimes. These are things worth knowing, not rules — so they are amber at worst, and every check reports even when it passes. A panel that only ever listed problems would leave you wondering whether it had looked.
+
+**The panel sits below the scrolling controls and outside them**, because it is about the part rather than about whichever lane built it: it stays put when the lane changes, and the lane switcher never has to clear it. Collapsed by default, with the worst severity coloured into the summary line so it reads without opening. Whether it is open is left alone across rebuilds — a panel that sprang open on every keystroke, or snapped shut while being read, would be unusable.
