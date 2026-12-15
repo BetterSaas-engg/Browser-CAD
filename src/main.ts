@@ -8,6 +8,7 @@ import type { Design, ItemDesign, ScriptDesign } from "./design";
 import type { ShapeCatalogEntry } from "./shapes/shapeLibrary";
 import { DESIGN_VERSION, defaultDesign, defaultScriptDesign, isScriptDesign } from "./design";
 import { bedAdvice, describeSize } from "./printer";
+import { isExportFormat } from "./kernel/exportFormats";
 import { autosave, parseDesign, restoreAutosave, serialiseDesign, validateDesign } from "./designFile";
 import { createViewport } from "./viewport/viewport";
 import { createDesignControls } from "./ui/designControls";
@@ -47,6 +48,7 @@ const newButton = requireElement("#design-new") as HTMLButtonElement;
 const openButton = requireElement("#design-open") as HTMLButtonElement;
 const saveButton = requireElement("#design-save") as HTMLButtonElement;
 const fileInput = requireElement("#design-file") as HTMLInputElement;
+const exportFormat = requireElement("#export-format") as HTMLSelectElement;
 /** Export feedback, kept apart from the status line so the volume stays visible. */
 const noteEl = requireElement("#note");
 const shapesTab = requireElement("#lane-shapes") as HTMLButtonElement;
@@ -103,6 +105,23 @@ function showRefusal(message: string): void {
   statusEl.textContent = "Not built";
   statusEl.dataset.state = "refused";
   errorEl.textContent = `${message}\n\nThe last design that built is still on screen.`;
+  errorEl.dataset.kind = "refusal";
+  errorEl.hidden = false;
+}
+
+/**
+ * Say that this *format* cannot carry the part, which is not the design's fault.
+ *
+ * The part on screen built, measured and is perfectly printable; STEP simply
+ * has no way to describe a blended surface (D92). So the status line is left
+ * showing the volume it was showing, nothing is marked unbuildable, and only
+ * the panel speaks — amber, like every other refusal.
+ */
+function showExportRefusal(message: string): void {
+  console.warn(`[browser-cad] export refused: ${message}`);
+  errorEl.textContent = `${message}
+
+The design itself is fine and is still on screen.`;
   errorEl.dataset.kind = "refusal";
   errorEl.hidden = false;
 }
@@ -783,7 +802,24 @@ exportButton.addEventListener("click", () => {
     );
     restartWorker();
   });
-  worker.postMessage({ type: "exportStl", design } satisfies WorkerRequest);
+  /*
+   * Trusted as far as the kernel's door and no further.
+   *
+   * The value comes from a <select> this file wrote, so in practice it is one
+   * of three strings. `isExportFormat` is there because "in practice" is not a
+   * guarantee — an extension, a stale cached page, or a future fourth option
+   * added to the markup and nowhere else would all send something the worker
+   * would then switch on and fall through.
+   */
+  const format = exportFormat.value;
+  if (!isExportFormat(format)) {
+    noteEl.textContent = "";
+    clearWatchdog();
+    showError("Could not export", new Error(`Unknown export format "${format}".`));
+    exportButton.disabled = false;
+    return;
+  }
+  worker.postMessage({ type: "export", format, design } satisfies WorkerRequest);
 });
 
 function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
@@ -869,9 +905,9 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
       if (message.declared) lanes.controls?.showRun?.(message.declared, message.notes ?? []);
       break;
     }
-    case "stl":
+    case "exported":
       try {
-        download(message.filename, message.bytes, "model/stl");
+        download(message.filename, message.bytes, message.mime);
       } catch (error) {
         noteEl.textContent = "";
         showError("Could not save the STL", error);
@@ -883,20 +919,35 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
       )} KB`;
       exportButton.disabled = false;
       break;
-    case "error":
+    case "error": {
       noteEl.textContent = "";
-      // The viewport is deliberately left alone in both cases: the last design
+      // The viewport is deliberately left alone in every case: the last design
       // that did build stays on screen, so the message has something to be read
       // against.
+      const whileExporting = message.during === "export";
       if (message.kind === "refusal") {
-        showRefusal(message.message);
+        if (whileExporting) showExportRefusal(message.message);
+        else showRefusal(message.message);
       } else {
         if (message.stack) console.error(message.stack);
-        showError("Kernel error", new Error(message.message));
+        showError(whileExporting ? "Export failed" : "Kernel error", new Error(message.message));
       }
-      lastBuildSucceeded = false;
-      exportButton.disabled = true;
+
+      if (whileExporting) {
+        /*
+         * The design is untouched by a failed export, so it keeps everything it
+         * had: its volume in the status line, and its Export button. Leaving
+         * the button disabled was the bug — a blended part offered as STEP is
+         * refused, and the obvious next move is to pick 3MF and press it again
+         * (D92).
+         */
+        exportButton.disabled = !formValid || !lastBuildSucceeded;
+      } else {
+        lastBuildSucceeded = false;
+        exportButton.disabled = true;
+      }
       break;
+    }
   }
 }
 

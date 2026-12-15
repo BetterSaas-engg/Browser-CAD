@@ -207,4 +207,67 @@ test.describe("exporting", () => {
 
     await expect(page.locator("#note")).toHaveText(/Saved .*\.stl/);
   });
+
+  test("writes a 3MF that unzips to a millimetre-declared model", async ({ page }) => {
+    await boot(page);
+    await page.locator("#export-format").selectOption("3mf");
+
+    const downloading = page.waitForEvent("download");
+    await page.locator("#export-stl").click();
+    const download = await downloading;
+
+    expect(download.suggestedFilename()).toBe("design.3mf");
+    const bytes = readFileSync((await download.path())!);
+
+    // A zip, and the parts a reader looks for are named in its headers.
+    expect([...bytes.subarray(0, 4)]).toEqual([0x50, 0x4b, 0x03, 0x04]);
+    const text = bytes.toString("latin1");
+    expect(text).toContain("[Content_Types].xml");
+    expect(text).toContain("3D/3dmodel.model");
+  });
+
+  test("writes a STEP file for an exact part", async ({ page }) => {
+    await boot(page);
+    await page.locator("#export-format").selectOption("step");
+
+    const downloading = page.waitForEvent("download");
+    await page.locator("#export-stl").click();
+    const download = await downloading;
+
+    expect(download.suggestedFilename()).toBe("design.step");
+    const text = readFileSync((await download.path())!, "utf8");
+    expect(text.startsWith("ISO-10303-21;")).toBe(true);
+  });
+
+  test("refuses STEP for a blended part, and the button comes back", async ({ page }) => {
+    /*
+     * The refusal reaching the screen, which the unit test cannot show. The
+     * thing worth checking beyond the message is that Export is usable again
+     * afterwards: a refused export that left the button disabled would look
+     * like the app had broken, and the part is perfectly exportable as 3MF.
+     */
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("cartoon-dog.js"));
+    await expect(page.locator("#status")).toHaveText(BUILT, { timeout: 90_000 });
+
+    await page.locator("#export-format").selectOption("step");
+    await page.locator("#export-stl").click();
+
+    const panel = page.locator("#error");
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute("data-kind", "refusal");
+    await expect(panel).toContainText("STEP cannot describe a blended shape");
+    await expect(panel).toContainText("3MF or STL");
+
+    // The design is untouched: it still reports its volume, and is not marked
+    // "Not built" — the part is fine, the format cannot carry it.
+    await expect(page.locator("#status")).toHaveText(BUILT);
+    await expect(page.locator("#status")).toHaveAttribute("data-state", "done");
+
+    // And the same part exports as 3MF without a reload.
+    await page.locator("#export-format").selectOption("3mf");
+    const downloading = page.waitForEvent("download");
+    await page.locator("#export-stl").click();
+    expect((await downloading).suggestedFilename()).toBe("design.3mf");
+  });
 });

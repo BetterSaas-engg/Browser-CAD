@@ -85,6 +85,35 @@
       header button:hover:not(:disabled) {
         background: #343c46;
       }
+      /* Visible to a screen reader, out of the way of everything else: the
+         select is self-explanatory beside the Export button, but a bare select
+         with no label at all is not reachable by name. */
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+      header select {
+        font: inherit;
+        font-size: 0.78rem;
+        font-weight: 600;
+        color: #e6e8ea;
+        background: #2a3038;
+        border: 1px solid #3a424b;
+        border-radius: 4px;
+        padding: 0.3rem 0.35rem;
+        cursor: pointer;
+      }
+      header select:focus-visible {
+        outline: 2px solid #5c9ded;
+        outline-offset: -1px;
+      }
       #export-stl {
         background: #2f6f4e;
         border-color: #3d8a62;
@@ -683,10 +712,18 @@
       <!-- A .js file is read as a script; anything else as a design document. -->
       <input id="design-file" type="file" accept=".json,.js,application/json,text/javascript" hidden />
       <button id="fit-view" type="button" title="Re-frame the part">Fit view</button>
+      <!-- What to write out. STL to print anywhere, 3MF to print with the
+           units written down, STEP to open the part in other CAD. -->
+      <label class="sr-only" for="export-format">Export format</label>
+      <select id="export-format" title="What kind of file to write">
+        <option value="stl" selected>STL</option>
+        <option value="3mf">3MF</option>
+        <option value="step">STEP</option>
+      </select>
       <!-- Disabled in the markup, not just from script: there is a window
            between parsing this and main.ts running where it would otherwise
            be clickable with no design to export. -->
-      <button id="export-stl" type="button" disabled>Export STL</button>
+      <button id="export-stl" type="button" disabled>Export</button>
       <p id="note"></p>
     </header>
     <!-- Describe a part and have Claude write the design. Only works under

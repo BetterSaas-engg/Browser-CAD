@@ -4,9 +4,6 @@
  */
 import { shapeById } from "../shapes/shapeLibrary";
 import type { ParamValues } from "../shapes/shapeLibrary";
-import { buildDesignShape } from "./build";
-import type { Design } from "../design";
-import { manifoldToPartMesh } from "../organic/meshing";
 import type { PartMesh } from "../mesh";
 
 /**
@@ -55,26 +52,6 @@ export async function shapeStl(shapeId: string, params: ParamValues): Promise<St
   const shape = shapeById(shapeId);
   const blob = shape.build(params).blobSTL(STL_EXPORT_OPTIONS);
   return { filename: `${shape.filename(params)}.stl`, bytes: await blob.arrayBuffer() };
-}
-
-/**
- * A whole design as STL bytes, from either kernel.
- *
- * An exact part is tessellated by replicad at the tolerance above. A mesh part
- * already *is* triangles — it was meshed when it was built, at a detail chosen
- * then — so there is nothing to tessellate and the bytes are written straight
- * out. Re-meshing it would only lose material.
- *
- * Flat-named for now: a combined part has no single key dimension to name it
- * after the way one primitive does.
- */
-export async function designStl(design: Design): Promise<StlExport> {
-  const body = buildDesignShape(design);
-  if (body.kind === "exact") {
-    const blob = body.shape.blobSTL(STL_EXPORT_OPTIONS);
-    return { filename: "design.stl", bytes: await blob.arrayBuffer() };
-  }
-  return { filename: "design.stl", bytes: binaryStl(manifoldToPartMesh(body.manifold)) };
 }
 
 /**

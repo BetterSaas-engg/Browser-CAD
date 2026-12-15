@@ -11,7 +11,8 @@ import initOpenCascade from "replicad-opencascadejs";
 import wasmUrl from "replicad-opencascadejs/wasm?url";
 import { buildDesign, buildScriptShape, toPartMesh } from "./build";
 import { bodyDisplayMesh } from "../organic/body";
-import { designStl } from "./stl";
+import { exportDesign } from "./exportDesign";
+import type { ExportFormat } from "./exportFormats";
 import { catalog } from "../shapes/shapeLibrary";
 import { loadBundledFonts } from "../shapes/bundledFonts";
 import { loadManifold } from "../organic/loadManifold";
@@ -26,7 +27,14 @@ import type { DeclaredParam } from "../script/api";
 
 export type WorkerRequest =
   | { type: "build"; requestId: number; design: Design }
-  | { type: "exportStl"; design: Design }
+  /**
+   * Write this design out as a file.
+   *
+   * One request for all three formats rather than one per format: the build is
+   * identical, only the last step differs, and a second message type would have
+   * meant a second copy of the timeout, the button state and the download.
+   */
+  | { type: "export"; format: ExportFormat; design: Design }
   /**
    * Does this script build? Asked before anything is applied.
    *
@@ -57,6 +65,19 @@ export type WorkerRequest =
  */
 export type ErrorKind = "refusal" | "failure";
 
+/**
+ * Which step this went wrong in.
+ *
+ * It decides what the page is allowed to conclude. A refusal while *building*
+ * means there is no part — the status line says "Not built" and nothing can be
+ * exported. A refusal while *exporting* means the part is fine and this one
+ * format cannot carry it: the design on screen is still good, still measured,
+ * and still exportable as something else. Conflating the two left the Export
+ * button disabled after a blended part was offered as STEP, which looked like
+ * the app had broken.
+ */
+export type ErrorStage = "build" | "export";
+
 export type WorkerResponse =
   | { type: "ready"; catalog: ShapeCatalogEntry[] }
   | {
@@ -71,12 +92,12 @@ export type WorkerResponse =
       declared?: DeclaredParam[];
       notes?: string[];
     }
-  | { type: "stl"; filename: string; bytes: ArrayBuffer }
+  | { type: "exported"; filename: string; bytes: ArrayBuffer; mime: string }
   /** The answer to `tryScript`. Never an error: not building is the answer. */
   | { type: "scriptTried"; requestId: number; ok: boolean; problem?: string }
   /** The answer to `meshScript`. No mesh means it did not build. */
   | { type: "scriptMeshed"; requestId: number; mesh?: PartMesh }
-  | { type: "error"; kind: ErrorKind; message: string; stack?: string };
+  | { type: "error"; kind: ErrorKind; during: ErrorStage; message: string; stack?: string };
 
 /**
  * Vite's tsconfig uses the DOM lib, which types the global `self` as a Window.
@@ -104,15 +125,21 @@ function flatten(error: unknown): { message: string; stack?: string } {
  * "Could not build the design: The text is only spaces" says the same thing
  * twice, the second time more usefully. A failure keeps both.
  */
-function fail(context: string, error: unknown): void {
+function fail(context: string, during: ErrorStage, error: unknown): void {
   if (isRefusal(error)) {
     console.warn(`[kernel worker] refused: ${error.message}`);
-    ctx.postMessage({ type: "error", kind: "refusal", message: error.message });
+    ctx.postMessage({ type: "error", kind: "refusal", during, message: error.message });
     return;
   }
   console.error(`[kernel worker] ${context}:`, error);
   const { message, stack } = flatten(error);
-  ctx.postMessage({ type: "error", kind: "failure", message: `${context}: ${message}`, stack });
+  ctx.postMessage({
+    type: "error",
+    kind: "failure",
+    during,
+    message: `${context}: ${message}`,
+    stack,
+  });
 }
 
 // Start loading the 23 MB WASM build immediately; the page is already showing
@@ -133,7 +160,7 @@ const kernelReady: Promise<void> = Promise.all([
 
 kernelReady.then(
   () => ctx.postMessage({ type: "ready", catalog: catalog() }),
-  (error: unknown) => fail("Kernel failed to load", error),
+  (error: unknown) => fail("Kernel failed to load", "build", error),
 );
 
 ctx.onmessage = async (event) => {
@@ -152,9 +179,9 @@ ctx.onmessage = async (event) => {
         );
         break;
       }
-      case "exportStl": {
-        const { filename, bytes } = await designStl(request.design);
-        ctx.postMessage({ type: "stl", filename, bytes }, [bytes]);
+      case "export": {
+        const { filename, bytes, mime } = await exportDesign(request.design, request.format);
+        ctx.postMessage({ type: "exported", filename, bytes, mime }, [bytes]);
         break;
       }
       case "tryScript": {
@@ -201,6 +228,10 @@ ctx.onmessage = async (event) => {
         throw new Error(`Unknown request ${JSON.stringify(request)}`);
     }
   } catch (error) {
-    fail(request?.type === "exportStl" ? "STL export failed" : "Could not build the design", error);
+    if (request?.type === "export") {
+      fail(`The ${request.format.toUpperCase()} file could not be written`, "export", error);
+    } else {
+      fail("Could not build the design", "build", error);
+    }
   }
 };
