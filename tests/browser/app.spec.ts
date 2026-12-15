@@ -262,6 +262,87 @@ test.describe("importing a mesh", () => {
     await expect(page.locator("#lane-mesh")).toBeDisabled();
   });
 
+  test("goes into a script, cuts a hole through it, and exports it", async ({ page }) => {
+    /*
+     * The hybrid workflow end to end, which is what the import is for: a shape
+     * made somewhere else, brought in, and then *worked on* with exact geometry
+     * it was never built from. Every step here is one AK named — import an STL,
+     * cut a keychain hole, export it.
+     */
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("broken-cube.stl"));
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+
+    // One button into the script lane, with the mesh attached.
+    await page.locator("#mesh-to-script").click();
+
+    const source = page.locator("#controls #script-source");
+    await expect(source).toBeVisible();
+    await expect(source).toHaveValue(/importMesh\("broken-cube\.stl"\)/);
+    // The sidebar says what is attached, as the call to type.
+    await expect(page.locator("#controls #script-meshes")).toContainText(
+      'importMesh("broken-cube.stl")',
+    );
+    await expect(page.locator("#lane-script")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#controls #mesh-summary")).toHaveCount(0);
+
+    // It builds unchanged: the starter script returns the mesh as it stands.
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+
+    // Now drill through it with an exact cylinder — the two kernels meeting.
+    await source.fill(
+      'return importMesh("broken-cube.stl").cut(cylinder(6, 60).move(0, 0, -20));',
+    );
+    // π × 3² × 20 ≈ 565 mm³ out of 8,000, so about 7,435 left.
+    await expect(page.locator("#status")).toHaveText(/7,4\d\d(\.\d+)? mm³/, { timeout: 60_000 });
+    await expect(page.locator("#error")).toBeHidden();
+
+    // And it is still on screen.
+    const shot = decodePng(await page.locator("#viewport canvas").screenshot());
+    expect(clayFraction(shot), "the drilled mesh is not on screen").toBeGreaterThan(0.01);
+
+    // Export it.
+    const downloading = page.waitForEvent("download");
+    await page.locator("#export-stl").click();
+    const download = await downloading;
+    expect(download.suggestedFilename()).toBe("design.stl");
+
+    const bytes = readFileSync((await download.path())!);
+    const triangles = bytes.readUInt32LE(80);
+    // More than the twelve the cube started with: the hole has walls.
+    expect(triangles).toBeGreaterThan(40);
+    expect(bytes.length).toBe(84 + triangles * 50);
+  });
+
+  test("a script keeps its attached mesh across a save and reload", async ({ page }) => {
+    /*
+     * The mesh travels inside the design (D93/D95), which is what makes this
+     * work at all — a script referring to a file on disk would mean nothing
+     * after a reload, and nothing to anyone the design was sent to.
+     */
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("broken-cube.stl"));
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+    await page.locator("#mesh-to-script").click();
+    await expect(page.locator("#controls #script-source")).toBeVisible();
+
+    const downloading = page.waitForEvent("download");
+    await page.locator("#design-save").click();
+    const saved = readFileSync((await (await downloading).path())!, "utf8");
+
+    // Reload into a fresh page, then open what was saved.
+    await page.reload();
+    await expect(page.locator("#status")).toHaveText(BUILT, { timeout: 90_000 });
+    await page.locator("#design-file").setInputFiles({
+      name: "design.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(saved),
+    });
+
+    await expect(page.locator("#controls #script-meshes")).toContainText("broken-cube.stl");
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+  });
+
   test("starting a new design leaves the mesh lane", async ({ page }) => {
     await boot(page);
     await page.locator("#design-file").setInputFiles(sample("broken-cube.stl"));

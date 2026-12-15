@@ -16,6 +16,7 @@ import { refuse } from "../refusal";
 import { Solid, bodyOf, createScriptApi, isSolid, scriptApiNames } from "./api";
 import type { Body } from "../organic/body";
 import type { DeclaredParam, ScriptContext } from "./api";
+import type { PartMesh } from "../mesh";
 import { SHADOWED, checkSource, compileScript } from "./sandbox";
 
 export interface ScriptResult {
@@ -59,13 +60,19 @@ function refuseFromScript(error: unknown, context: string): never {
  * Run a script and return what it built.
  *
  * `values` are the parameter values the user has set; the script declares the
- * rest. Nothing here touches the design — the caller decides what to store.
+ * rest. `meshes` are whatever has been attached to the design, decoded, for
+ * `importMesh` to pick up — handed in rather than fetched, because the sandbox
+ * has no I/O. Nothing here touches the design: the caller decides what to store.
  */
-export function runDesignScript(source: string, values: Record<string, number> = {}): ScriptResult {
+export function runDesignScript(
+  source: string,
+  values: Record<string, number> = {},
+  meshes: Record<string, PartMesh> = {},
+): ScriptResult {
   const problem = checkSource(source);
   if (problem) refuse(problem);
 
-  const context: ScriptContext = { values, declared: [], notes: [] };
+  const context: ScriptContext = { values, declared: [], notes: [], meshes };
   const names = scriptApiNames();
   const api = createScriptApi(context);
 

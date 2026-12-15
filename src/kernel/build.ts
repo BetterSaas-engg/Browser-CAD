@@ -8,7 +8,7 @@ import type { Shape3D } from "replicad";
 import { shapeById } from "../shapes/shapeLibrary";
 import type { ParamValues } from "../shapes/shapeLibrary";
 import { isMeshDesign, isScriptDesign } from "../design";
-import type { Design, DesignItem, ItemDesign, MeshDesign } from "../design";
+import type { AttachedMesh, Design, DesignItem, ItemDesign, MeshDesign } from "../design";
 import type { PartMesh } from "../mesh";
 import type { SizeMm } from "../printer";
 import { footprintOfVertices } from "../footprint";
@@ -145,7 +145,9 @@ function placeItem(item: DesignItem, index: number): Shape3D {
  * re-seating, the soundness checks, the mesh, the STL — is the same for both.
  */
 export function buildDesignShape(design: Design): Body {
-  if (isScriptDesign(design)) return buildScriptShape(design.script.source, design.script.params).body;
+  if (isScriptDesign(design)) {
+    return buildScriptShape(design.script.source, design.script.params, design.script.meshes).body;
+  }
   if (isMeshDesign(design)) return buildImportedMesh(design);
   return buildItemsShape(design);
 }
@@ -195,10 +197,34 @@ export interface ScriptOutput {
  * combination of items is (D21), and checked for soundness the same way (D51).
  * Nothing about a script's geometry is taken on trust.
  */
-export function buildScriptShape(source: string, params: Record<string, number>): ScriptOutput {
-  const { body, declared, notes } = runDesignScript(source, params);
+export function buildScriptShape(
+  source: string,
+  params: Record<string, number>,
+  meshes: Record<string, AttachedMesh> = {},
+): ScriptOutput {
+  const { body, declared, notes } = runDesignScript(source, params, decodeAttached(meshes));
   assertBodyIsSound(body, "This script");
   return { body: seatBody(body), declared, notes };
+}
+
+/**
+ * Decode the meshes attached to a script, before it runs.
+ *
+ * Up front rather than lazily inside `importMesh`, so a damaged payload is
+ * reported as a damaged payload rather than as a failure somewhere in the
+ * middle of a script. The decode is a buffer walk — no parsing, no welding —
+ * because the repair already happened when the file was attached.
+ */
+function decodeAttached(meshes: Record<string, AttachedMesh>): Record<string, PartMesh> {
+  const decoded: Record<string, PartMesh> = {};
+  for (const [name, attached] of Object.entries(meshes)) {
+    const result = decodeMesh(attached.payload);
+    if (!result.ok) {
+      refuse(`The attached mesh "${name}" could not be read back. ${result.problem}`);
+    }
+    decoded[name] = result.mesh;
+  }
+  return decoded;
 }
 
 /**
@@ -280,7 +306,7 @@ export function buildDesign(design: Design): PartData {
   let body: Body;
 
   if (isScriptDesign(design)) {
-    const run = buildScriptShape(design.script.source, design.script.params);
+    const run = buildScriptShape(design.script.source, design.script.params, design.script.meshes);
     body = run.body;
     // Carried back so the sidebar can show the sliders the script asked for and
     // whatever it had to say. Only a script produces these.

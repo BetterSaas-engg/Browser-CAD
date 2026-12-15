@@ -32,6 +32,16 @@ export interface MeshControlsOptions {
   onChange(design: MeshDesign): void;
   /** Asked for when the user wants to start over, since there is no "reset". */
   onReset(): void;
+  /**
+   * Take this mesh into the script lane, attached, with a script that uses it.
+   *
+   * The way into the hybrid workflow, and the reason it is a button here rather
+   * than something to be discovered: having just imported a figure, the next
+   * thing anyone wants is to cut a flat base on it or drill a hole through it,
+   * and nothing on this read-only panel would otherwise suggest that is
+   * possible.
+   */
+  onUseInScript(): void;
 }
 
 /**
@@ -68,7 +78,7 @@ function countsOf(payload: string): { vertices: number; triangles: number } | nu
 
 export function createMeshControls(
   container: HTMLElement,
-  { initialDesign, onChange, onReset }: MeshControlsOptions,
+  { initialDesign, onChange, onReset, onUseInScript }: MeshControlsOptions,
 ) {
   let design: MeshDesign = structuredClone(initialDesign);
 
@@ -91,8 +101,16 @@ export function createMeshControls(
   const limits = document.createElement("p");
   limits.className = "script-hint";
   limits.textContent =
-    "An imported mesh cannot be combined with library shapes or edited here yet — it can be " +
-    "viewed, checked and exported. Start a new design to go back to shapes or a script.";
+    "There is nothing to edit here — an imported mesh is the part. To cut a flat base, " +
+    "drill a hole, emboss a name or add a stand, take it into a script.";
+
+  const useInScript = document.createElement("button");
+  useInScript.type = "button";
+  useInScript.id = "mesh-to-script";
+  useInScript.className = "outline-import";
+  useInScript.textContent = "Edit in a script";
+  useInScript.title = "Attach this mesh to a script so it can be cut, drilled and added to";
+  useInScript.addEventListener("click", () => onUseInScript());
 
   const startOver = document.createElement("button");
   startOver.type = "button";
@@ -117,7 +135,7 @@ export function createMeshControls(
     renderNote(notes, design.mesh.notes.join("\n\n"));
   }
 
-  container.replaceChildren(heading, summary, notes, message, limits, startOver);
+  container.replaceChildren(heading, summary, notes, message, limits, useInScript, startOver);
   render();
   // An imported mesh has no fields, so there is nothing that can be invalid and
   // nothing to tell the page about.

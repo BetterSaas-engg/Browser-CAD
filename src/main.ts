@@ -4,9 +4,16 @@
  * worker, and arrives here as plain data.
  */
 import type { WorkerRequest, WorkerResponse } from "./kernel/worker";
-import type { Design, ItemDesign, MeshDesign, ScriptDesign } from "./design";
+import type { AttachedMesh, Design, ItemDesign, MeshDesign, ScriptDesign } from "./design";
 import type { ShapeCatalogEntry } from "./shapes/shapeLibrary";
-import { DESIGN_VERSION, defaultDesign, defaultScriptDesign, isMeshDesign, isScriptDesign } from "./design";
+import {
+  DESIGN_VERSION,
+  defaultDesign,
+  defaultScriptDesign,
+  isMeshDesign,
+  isScriptDesign,
+  starterScriptFor,
+} from "./design";
 import { importMesh } from "./meshio/importMesh";
 import { encodeMesh } from "./meshio/payload";
 import { describeRepair } from "./meshio/repair";
@@ -461,6 +468,30 @@ const lanes = createLaneSwitcher({
         noteEl.textContent = "";
         showDesign(defaultDesign(shapeCatalog));
       },
+      onUseInScript: () => {
+        /*
+         * The hybrid workflow, in one click: the mesh moves into a script with
+         * itself attached, and the script opens on something that already
+         * builds — `return importMesh("…")` — so the first edit is a cut or a
+         * hole rather than working out the incantation.
+         *
+         * No confirmation, because nothing is lost: the same mesh is carried
+         * into the new design.
+         */
+        const current = lanes.controls?.current();
+        if (!current || !isMeshDesign(current)) return;
+        const name = current.mesh.filename;
+        clearError();
+        noteEl.textContent = `${name} is attached to this script`;
+        showDesign({
+          version: DESIGN_VERSION,
+          script: {
+            source: starterScriptFor(name),
+            params: {},
+            meshes: { [name]: { payload: current.mesh.payload, notes: current.mesh.notes } },
+          },
+        });
+      },
     });
     return {
       kind: "mesh",
@@ -477,6 +508,24 @@ const lanes = createLaneSwitcher({
       initialDesign: design,
       onChange: onDesignChanged,
       onValidityChange: onFormValidity,
+      onAttachMesh: async () => {
+        const chosen = await askForMesh();
+        if (!chosen) return null;
+        const current = lanes.controls?.current();
+        if (!current || !isScriptDesign(current)) return null;
+        clearError();
+        noteEl.textContent = `Attached ${chosen.name}`;
+        // Through `showDesign` like every other whole-design change, so the
+        // sidebar and the viewport move together.
+        showDesign({
+          ...current,
+          script: {
+            ...current.script,
+            meshes: { ...(current.script.meshes ?? {}), [chosen.name]: chosen.attached },
+          },
+        });
+        return chosen.name;
+      },
     });
     return {
       kind: "script",
@@ -592,6 +641,60 @@ async function viewsOfScript(source: string): Promise<{ name: string; base64: st
     console.warn("[browser-cad] could not render views for review:", error);
     return [];
   }
+}
+
+/**
+ * Ask for a mesh file and repair it, for whoever wants one.
+ *
+ * One implementation, two callers: the script lane's Attach button and the mesh
+ * lane's Edit in a script button both end up here, because reading a file and
+ * repairing it is the page's job and neither sidebar module knows any geometry.
+ *
+ * A second hidden file input, not the one Open uses: that one's change handler
+ * decides what kind of design a file is, and reusing it would mean two handlers
+ * racing over the same element.
+ */
+function askForMesh(): Promise<{ name: string; attached: AttachedMesh } | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".stl,.3mf,model/stl,model/3mf";
+    input.hidden = true;
+
+    /*
+     * Cancelling a file dialog fires nothing at all in most browsers, so a
+     * promise that only settled on `change` would hang for ever and leave the
+     * Attach button disabled. `cancel` is fired by browsers that support it;
+     * the focus fallback covers the rest.
+     */
+    let settled = false;
+    const finish = (value: { name: string; attached: AttachedMesh } | null): void => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(value);
+    };
+
+    input.addEventListener("cancel", () => finish(null));
+    input.addEventListener("change", async () => {
+      const file = input.files?.[0];
+      if (!file) return finish(null);
+      try {
+        const imported = await importMesh(file.name, await file.arrayBuffer());
+        finish({
+          name: file.name,
+          attached: { payload: encodeMesh(imported.mesh), notes: describeRepair(imported.report) },
+        });
+      } catch (error) {
+        if (isRefusal(error)) showNotice(`${file.name} was not attached. ${error.message}`);
+        else showError(`Could not attach ${file.name}`, error);
+        finish(null);
+      }
+    });
+
+    document.body.append(input);
+    input.click();
+  });
 }
 
 function onFormValidity(valid: boolean): void {

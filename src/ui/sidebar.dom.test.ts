@@ -92,6 +92,7 @@ function mountSidebar() {
         initialDesign: design,
         onChange: () => undefined,
         onReset: () => undefined,
+        onUseInScript: () => undefined,
       });
       return {
         kind: "mesh",
@@ -301,6 +302,7 @@ describe("the self-check that asks the DOM instead of assuming", () => {
           initialDesign: design,
           onChange: () => undefined,
           onReset: () => undefined,
+          onUseInScript: () => undefined,
         });
         return {
           kind: "mesh" as const,

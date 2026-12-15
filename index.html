@@ -409,6 +409,47 @@
       #script-notes:empty {
         display: none;
       }
+      /* What importMesh() can pick up. The name is what has to be typed, so it
+         is shown as the call rather than as a bare file name. */
+      #script-meshes {
+        list-style: none;
+        margin: 0 0 0.4rem;
+        padding: 0;
+      }
+      #script-meshes li {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
+        margin-bottom: 0.25rem;
+      }
+      #script-meshes code {
+        font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+        font-size: 0.68rem;
+        color: #c8ced5;
+        /* A long file name wraps inside the sidebar rather than widening it. */
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+      .mesh-remove {
+        font: inherit;
+        font-size: 0.66rem;
+        flex: 0 0 auto;
+        margin-left: auto;
+        color: #9aa3ad;
+        background: #2a3038;
+        border: 1px solid #3a424b;
+        border-radius: 4px;
+        padding: 0.1rem 0.35rem;
+        cursor: pointer;
+      }
+      .mesh-remove:hover {
+        color: #ffd9b0;
+        border-color: #6b4f33;
+      }
+      #script-attach {
+        margin-bottom: 0.2rem;
+      }
+
       #script-help {
         margin-top: 0.9rem;
         font-size: 0.7rem;

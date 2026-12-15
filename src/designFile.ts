@@ -10,9 +10,18 @@
  * in — a file that loses an item silently is worse than one that will not load.
  */
 import { DESIGN_VERSION, OLDEST_READABLE_VERSION, TRANSFORM_PARAMS } from "./design";
-import type { Design, DesignItem, DesignMesh, Operation, Vec3 } from "./design";
+import type { AttachedMesh, Design, DesignItem, DesignMesh, Operation, Vec3 } from "./design";
 import { decodeMesh } from "./meshio/payload";
 import { MAX_SCRIPT_CHARACTERS } from "./script/sandbox";
+
+/**
+ * How many meshes one script may carry.
+ *
+ * Each is a few hundred kilobytes of base64 and the whole design has to fit in
+ * `localStorage`. Eight is more parts than the hybrid workflow needs — a figure
+ * and a stand, not a scene.
+ */
+const MAX_ATTACHED_MESHES = 8;
 import type {
   ChoiceParamSpec,
   NumberParamSpec,
@@ -244,7 +253,7 @@ function readItem(
 function readScript(raw: unknown): { script: { source: string; params: Record<string, number> } } | { problem: string } {
   if (!isPlainObject(raw)) return { problem: `"script" must be an object with a "source".` };
 
-  const extra = unknownKeys(raw, ["source", "params"]);
+  const extra = unknownKeys(raw, ["source", "params", "meshes"]);
   if (extra.length) return { problem: `The script has unexpected fields: ${extra.join(", ")}.` };
 
   if (typeof raw.source !== "string") return { problem: `The script's "source" must be a string.` };
@@ -269,7 +278,53 @@ function readScript(raw: unknown): { script: { source: string; params: Record<st
     params[key] = value;
   }
 
-  return { script: { source: raw.source, params } };
+  // Meshes the script can pick up with importMesh(). Absent on nearly every
+  // script, so absent is fine.
+  if (raw.meshes !== undefined && !isPlainObject(raw.meshes)) {
+    return { problem: `The script's "meshes" must be an object of attached meshes.` };
+  }
+  const attachedNames = Object.keys(raw.meshes ?? {});
+  if (attachedNames.length > MAX_ATTACHED_MESHES) {
+    return {
+      problem:
+        `This design has ${attachedNames.length} attached meshes, over the ` +
+        `${MAX_ATTACHED_MESHES} a script may carry.`,
+    };
+  }
+  const meshes: Record<string, AttachedMesh> = {};
+  for (const [name, value] of Object.entries(raw.meshes ?? {})) {
+    if (!isPlainObject(value)) {
+      return { problem: `The attached mesh "${name}" must be an object with a "payload".` };
+    }
+    const unexpected = unknownKeys(value, ["payload", "notes"]);
+    if (unexpected.length) {
+      return { problem: `The attached mesh "${name}" has unexpected fields: ${unexpected.join(", ")}.` };
+    }
+    if (typeof value.payload !== "string") {
+      return { problem: `The attached mesh "${name}" must have a "payload" string.` };
+    }
+    const notes = (value.notes ?? []) as unknown[];
+    if (!Array.isArray(notes) || notes.some((note) => typeof note !== "string")) {
+      return { problem: `The attached mesh "${name}" must have "notes" as an array of strings.` };
+    }
+    /*
+     * Decoded here, as an imported mesh design is (D93), so a damaged payload
+     * is rejected at the door with a reason rather than failing partway through
+     * a script that was perfectly fine.
+     */
+    const decoded = decodeMesh(value.payload);
+    if (!decoded.ok) {
+      return { problem: `The attached mesh "${name}" could not be read. ${decoded.problem}` };
+    }
+    meshes[name] = { payload: value.payload, notes: notes as string[] };
+  }
+
+  const script: { source: string; params: Record<string, number>; meshes?: Record<string, AttachedMesh> } =
+    { source: raw.source, params };
+  // Only written when there is something to write, so a design with no meshes
+  // looks exactly as it did before this existed.
+  if (attachedNames.length > 0) script.meshes = meshes;
+  return { script };
 }
 
 /**

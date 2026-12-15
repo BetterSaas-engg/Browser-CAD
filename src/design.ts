@@ -42,6 +42,26 @@ export interface ItemDesign {
   items: DesignItem[];
 }
 
+/**
+ * A mesh attached to a script, for `importMesh()` to pick up.
+ *
+ * This is what makes the hybrid workflow possible: a shape generated elsewhere
+ * — Meshy, Tripo, a scan — brought in and then *worked on*, with a flat base
+ * cut, a keychain hole drilled, a name embossed, an exact stand added. The
+ * script names it; the design carries it; the sandbox never touches a file.
+ *
+ * Carried in the design for the same reason an imported mesh design is (D93):
+ * Save, Open and the autosave then work on it with no special case, and a
+ * script that referred to a file on disk would mean nothing to anyone the
+ * design was sent to.
+ */
+export interface AttachedMesh {
+  /** The triangles, base64-encoded. See `meshio/payload.ts`. */
+  payload: string;
+  /** What the repair found when it was attached, so it survives a reload. */
+  notes: string[];
+}
+
 /** A design written as code. See `src/script/` and D71. */
 export interface DesignScript {
   /** The script itself. It must return a solid. */
@@ -56,6 +76,13 @@ export interface DesignScript {
    * building something the script says is impossible.
    */
   params: Record<string, number>;
+  /**
+   * Meshes the script can pick up with `importMesh(name)`, keyed by the name it
+   * uses — which is the file name they were attached under.
+   *
+   * Absent on a script that uses none, which is nearly all of them.
+   */
+  meshes?: Record<string, AttachedMesh>;
 }
 
 /** A design written as a script rather than assembled from items. */
@@ -195,6 +222,46 @@ export function defaultDesign(catalog: { id: string; params: ParamSpec[] }[]): I
   const [first] = catalog;
   if (!first) throw new Error("The shape catalogue is empty");
   return { version: DESIGN_VERSION, items: [newItem(first.id, defaultParams(first.params))] };
+}
+
+/**
+ * The script a mesh opens with when it is taken into the script lane.
+ *
+ * It has to **build as it stands**, because the lane is entered by pressing a
+ * button and a design that arrived broken would look like the button was
+ * broken. So the only live line is the one that returns the mesh unchanged, and
+ * the three things anyone actually wants to do to an imported figure — stand it
+ * up, hang it on a keyring, put a name on it — are there as commented lines to
+ * uncomment, with the real numbers filled in.
+ *
+ * Nothing is enabled by default. Quietly cutting a hole in a part somebody just
+ * imported, because the starter script felt like a demonstration, would be
+ * worse than saying nothing.
+ */
+export function starterScriptFor(name: string): string {
+  // Escaped, because a file name may contain a quote and the script is code.
+  const quoted = JSON.stringify(name);
+  return `// ${name} is attached to this design. Edit and it rebuilds.
+const part = importMesh(${quoted});
+const { size, min, max } = part.bounds();
+
+// Everything below is an example. Uncomment one to try it.
+
+// Stand it up: shave 2 mm off the bottom so it has a flat base.
+// The cutter reaches down from below, because box() sits on z = 0 itself.
+// return part.cut(box(size[0] * 2, size[1] * 2, 100).move(0, 0, min[2] - 98));
+
+// Hang it on a keyring: drill a hole through it, near the top.
+// return part.cut(cylinder(4, size[1] * 3).rotate(90, "X").move(0, 0, max[2] - 6));
+
+// Put a name on it: emboss text on the front.
+// return part.add(textSketch("AK", 8).extrude(1.5).rotate(90, "X").move(0, min[1] + 0.5, max[2] / 2));
+
+// Give it a stand: an exact plinth underneath.
+// return part.add(cylinder(size[0] * 1.1, 4).move(0, 0, min[2] - 4));
+
+return part;
+`;
 }
 
 /**

@@ -36,11 +36,19 @@ export interface ScriptControlsOptions {
   initialDesign: ScriptDesign;
   onChange(design: ScriptDesign): void;
   onValidityChange(valid: boolean): void;
+  /**
+   * Ask the page to attach a mesh file to this design.
+   *
+   * The page owns it because reading a file and repairing it is the page's job
+   * (D93) and this module deliberately knows no geometry. What comes back is
+   * the name the script should call it by, or null if nothing was attached.
+   */
+  onAttachMesh?(): Promise<string | null>;
 }
 
 export function createScriptControls(
   container: HTMLElement,
-  { initialDesign, onChange, onValidityChange }: ScriptControlsOptions,
+  { initialDesign, onChange, onValidityChange, onAttachMesh }: ScriptControlsOptions,
 ) {
   let design: ScriptDesign = structuredClone(initialDesign);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,6 +105,81 @@ export function createScriptControls(
   paramsEmpty.className = "script-hint";
   paramsEmpty.textContent = "Call param(\"name\", 40) in the script to get a control here.";
 
+  // --- attached meshes -----------------------------------------------------
+  /*
+   * What `importMesh` can pick up.
+   *
+   * Listed rather than left to be remembered: the name a script has to use is
+   * the file name it was attached under, and getting it wrong is the one
+   * mistake this feature invites. The list is the answer to "what do I type".
+   */
+  const meshesHeading = document.createElement("h2");
+  meshesHeading.textContent = "Attached meshes";
+
+  const meshList = document.createElement("ul");
+  meshList.id = "script-meshes";
+
+  const attachButton = document.createElement("button");
+  attachButton.type = "button";
+  attachButton.id = "script-attach";
+  attachButton.className = "outline-import";
+  attachButton.textContent = "Attach mesh";
+  attachButton.title = "Bring in an STL or 3MF for importMesh() to use";
+  attachButton.addEventListener("click", () => {
+    if (!onAttachMesh) return;
+    attachButton.disabled = true;
+    void onAttachMesh()
+      .then((name) => {
+        if (name === null) return;
+        // The page has put it in the design; this only has to show it and,
+        // if the script does not mention it yet, say how to use it.
+        renderMeshes();
+        notesEl.textContent = `Attached "${name}". Use it with importMesh("${name}").`;
+      })
+      .finally(() => {
+        attachButton.disabled = false;
+      });
+  });
+
+  function renderMeshes(): void {
+    const names = Object.keys(design.script.meshes ?? {});
+    meshList.replaceChildren(
+      ...names.map((name) => {
+        const item = document.createElement("li");
+
+        const label = document.createElement("code");
+        label.textContent = `importMesh("${name}")`;
+        item.append(label);
+
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "mesh-remove";
+        remove.textContent = "Remove";
+        remove.title = `Detach ${name} from this design`;
+        remove.addEventListener("click", () => {
+          const meshes = { ...(design.script.meshes ?? {}) };
+          delete meshes[name];
+          // Deleted rather than left empty, so a design with none looks exactly
+          // as it did before any of this existed.
+          if (Object.keys(meshes).length === 0) delete design.script.meshes;
+          else design.script.meshes = meshes;
+          renderMeshes();
+          schedule(true);
+        });
+        item.append(remove);
+
+        return item;
+      }),
+    );
+
+    if (names.length === 0) {
+      const empty = document.createElement("li");
+      empty.className = "script-hint";
+      empty.textContent = "None. Attach an STL or 3MF to use it with importMesh().";
+      meshList.append(empty);
+    }
+  }
+
   // --- notes ---------------------------------------------------------------
   const notesEl = document.createElement("p");
   notesEl.id = "script-notes";
@@ -114,9 +197,13 @@ export function createScriptControls(
     editorHint,
     paramsHeading,
     paramsEl,
+    meshesHeading,
+    meshList,
+    attachButton,
     notesEl,
     help,
   );
+  renderMeshes();
 
   /** Tell the page the design changed, after a pause unless told otherwise. */
   function schedule(immediate: boolean): void {

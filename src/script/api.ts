@@ -52,12 +52,14 @@ import {
   bodyVolume,
   exactBody,
   isBody,
+  meshBody,
   refuseOnMesh,
 } from "../organic/body";
 import type { Body } from "../organic/body";
 import { ball, block, cone as coneField, difference, donut, ellipsoid, rod, union } from "../organic/field";
 import type { Field, Vec3 } from "../organic/field";
-import { meshField } from "../organic/meshing";
+import { meshField, partMeshToManifold } from "../organic/meshing";
+import type { PartMesh } from "../mesh";
 
 /* ------------------------------------------------------------------ *
  * The wrappers
@@ -788,6 +790,15 @@ export interface ScriptContext {
   declared: DeclaredParam[];
   /** Filled in by `note()`. */
   notes: string[];
+  /**
+   * Meshes attached to this design, decoded, keyed by the name a script uses.
+   *
+   * Handed in rather than read: the sandbox has no I/O and will not get any
+   * (D59, D74). `importMesh` is a lookup in this record and nothing more, which
+   * is why a script can use an imported shape without being able to reach a
+   * file.
+   */
+  meshes?: Record<string, PartMesh>;
 }
 
 export interface DeclaredParam {
@@ -803,6 +814,39 @@ const SKETCH_MIN_POINTS = 3;
 
 export function createScriptApi(context: ScriptContext): Record<string, unknown> {
   const api: Record<string, unknown> = {
+    // --- a mesh from elsewhere ---
+    /*
+     * A shape made somewhere else, as a solid this script can work on.
+     *
+     * The point of the whole hybrid workflow: a figure from Meshy or Tripo, or
+     * a scan, with a flat base cut off it, a keychain hole drilled through and
+     * a name embossed on it. What comes back is an ordinary solid — the mesh
+     * kernel's kind — so `.cut`, `.add`, `.move` and the rest work on it as
+     * they do on a `blob` (D85). What does not work on it is `fillet`,
+     * `chamfer` and `shell`, which need exact surfaces; those refuse by name.
+     */
+    importMesh: (name: unknown): Solid => {
+      if (typeof name !== "string") {
+        refuse(`importMesh needs the name of an attached mesh, in quotes; got ${describeValue(name)}.`);
+      }
+      const attached = context.meshes ?? {};
+      const mesh = attached[name];
+      if (!mesh) {
+        const available = Object.keys(attached);
+        refuse(
+          `There is no mesh attached called "${name}". ` +
+            (available.length === 0
+              ? "Attach one first with the Attach mesh button under the script, then call " +
+                "importMesh with its file name."
+              : `Attached meshes: ${available.map((key) => `"${key}"`).join(", ")}.`),
+        );
+      }
+      // Built fresh each call, so two calls give two independent solids — the
+      // booleans consume their operands, and a shared one would be destroyed
+      // by the first use.
+      return new Solid(meshBody(partMeshToManifold(mesh)));
+    },
+
     // --- solids ---
     box: (width: number, depth: number, height: number): Solid =>
       new Solid(
