@@ -11,6 +11,8 @@ import { describe, expect, it } from "vitest";
 import {
   ball,
   block,
+  cone,
+  ellipsoid,
   boxSize,
   difference,
   donut,
@@ -231,5 +233,90 @@ describe("boxes", () => {
       min: [-2, -2, -2],
       max: [12, 12, 12],
     });
+  });
+});
+
+describe("a tapered cone", () => {
+  // From a 40 mm ball at the origin to a 10 mm one 100 mm along X.
+  const c = cone(40, 10, [0, 0, 0], [100, 0, 0]);
+
+  it("is each end's own radius at that end", () => {
+    expect(at(c, [-20, 0, 0])).toBeCloseTo(0, 9);
+    expect(at(c, [105, 0, 0])).toBeCloseTo(0, 9);
+    expect(at(c, [0, 0, 0])).toBeCloseTo(-20, 9);
+  });
+
+  it("tapers between them, so a point halfway is between the two radii", () => {
+    // The surface at the midpoint is not at 20 or at 5 but between — and on the
+    // slanted side, which is the whole point of having this shape.
+    const halfway = 50;
+    let surface = 0;
+    for (let r = 0; r < 30; r += 0.01) {
+      if (at(c, [halfway, r, 0]) >= 0) {
+        surface = r;
+        break;
+      }
+    }
+    expect(surface).toBeGreaterThan(5);
+    expect(surface).toBeLessThan(20);
+  });
+
+  it("comes to a point when one end has no size", () => {
+    // What an ear needs. A 0.02 mm tip rather than 0, because a true zero
+    // radius makes the distance undefined at the apex.
+    const pointed = cone(30, 0.02, [0, 0, 0], [0, 0, 60]);
+    expect(at(pointed, [0, 0, 60])).toBeLessThan(0.02);
+    expect(at(pointed, [0, 0, 62])).toBeGreaterThan(0);
+    // And it is genuinely narrower near the tip than near the base.
+    expect(at(pointed, [6, 0, 50])).toBeGreaterThan(at(pointed, [6, 0, 5]));
+  });
+
+  it("degenerates to the larger ball when the taper is steeper than the gap", () => {
+    // A 40 mm ball and a 4 mm one only 2 mm apart: the small one is inside the
+    // large one and there is no cone. Better a ball than a NaN.
+    const swallowed = cone(40, 4, [0, 0, 0], [2, 0, 0]);
+    expect(at(swallowed, [0, 0, 0])).toBeCloseTo(-20, 6);
+    expect(at(swallowed, [20, 0, 0])).toBeCloseTo(0, 6);
+  });
+
+  it("bounds both ends and their own radii", () => {
+    expect(c.bounds).toEqual({ min: [-20, -20, -20], max: [105, 20, 20] });
+  });
+
+  it("is a rod when both ends match", () => {
+    const even = cone(20, 20, [0, 0, 0], [100, 0, 0]);
+    const asRod = rod(20, [0, 0, 0], [100, 0, 0]);
+    for (const p of [[50, 0, 0], [50, 10, 0], [-5, 0, 0], [50, 0, 15]] as Vec3[]) {
+      expect(at(even, p)).toBeCloseTo(at(asRod, p), 6);
+    }
+  });
+});
+
+describe("an ellipsoid", () => {
+  const e = ellipsoid([60, 40, 20]);
+
+  it("is exactly on its surface along each axis", () => {
+    // Where the approximation is exact, which is the half-size on each axis.
+    expect(at(e, [30, 0, 0])).toBeCloseTo(0, 6);
+    expect(at(e, [0, 20, 0])).toBeCloseTo(0, 6);
+    expect(at(e, [0, 0, 10])).toBeCloseTo(0, 6);
+  });
+
+  it("is inside at the centre and outside beyond it", () => {
+    expect(at(e, [0, 0, 0])).toBeLessThan(0);
+    expect(at(e, [40, 0, 0])).toBeGreaterThan(0);
+    expect(at(e, [0, 0, 15])).toBeGreaterThan(0);
+  });
+
+  it("is a sphere when all three sizes match", () => {
+    const round = ellipsoid([40, 40, 40]);
+    const sphere = ball(40);
+    for (const p of [[20, 0, 0], [0, 0, 0], [12, 16, 0], [30, 0, 0]] as Vec3[]) {
+      expect(at(round, p)).toBeCloseTo(at(sphere, p), 6);
+    }
+  });
+
+  it("bounds itself exactly", () => {
+    expect(boxSize(e.bounds)).toEqual([60, 40, 20]);
   });
 });

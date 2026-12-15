@@ -13,8 +13,13 @@ import { createViewport } from "./viewport/viewport";
 import { createDesignControls } from "./ui/designControls";
 import { createScriptControls } from "./ui/scriptControls";
 import { createLaneSwitcher } from "./ui/lanes";
+import { renderNote } from "./ui/richText";
+import { renderViews } from "./ui/snapshot";
+import { describeCost, totalUsage } from "./ai/cost";
 import { scriptFromItems } from "./script/fromItems";
 import { generateDesign } from "./ai/generateDesign";
+import type { ReviewOutcome } from "./ai/generateDesign";
+import type { PartMesh } from "./mesh";
 
 /*
  * Tell the page's own watchdog that the app's JavaScript ran.
@@ -53,6 +58,8 @@ const aiMessage = requireElement("#ai-message");
 /** Collapsed raw replies, for working out why a generation failed. */
 const aiDetails = requireElement("#ai-details") as HTMLDetailsElement;
 const aiRaw = requireElement("#ai-raw");
+/** What the last generation cost, from the API's own token counts. */
+const aiCost = requireElement("#ai-cost");
 
 /** Surface failures on the page as well as in the console — never swallow. */
 function showError(context: string, error: unknown): void {
@@ -205,8 +212,34 @@ function clearWatchdog(): void {
  */
 const pendingTrials = new Map<number, (result: { ok: true } | { ok: false; problem: string }) => void>();
 
+/** Scripts the worker is rendering a mesh of, for the review round (D88). */
+const pendingMeshes = new Map<number, (mesh: PartMesh | null) => void>();
+
 /** How long a rehearsal gets before it is written off. */
 const TRY_SCRIPT_TIMEOUT_MS = 30_000;
+
+/**
+ * Ask the worker to build a script and hand back its mesh.
+ *
+ * The same rehearsal `tryScript` runs, keeping the mesh instead of discarding
+ * it — so the review round costs no extra build.
+ */
+function meshOfScript(source: string): Promise<PartMesh | null> {
+  return new Promise((resolve) => {
+    const requestId = nextRequestId++;
+    let settled = false;
+    const finish = (mesh: PartMesh | null): void => {
+      if (settled) return;
+      settled = true;
+      pendingMeshes.delete(requestId);
+      clearTimeout(timer);
+      resolve(mesh);
+    };
+    const timer = setTimeout(() => finish(null), TRY_SCRIPT_TIMEOUT_MS);
+    pendingMeshes.set(requestId, finish);
+    worker.postMessage({ type: "meshScript", requestId, source } satisfies WorkerRequest);
+  });
+}
 
 /**
  * Ask the worker whether a script builds.
@@ -276,6 +309,8 @@ function restartWorker(): void {
     settle({ ok: false, problem: "The kernel was restarted before this script could be checked." });
   }
   pendingTrials.clear();
+  for (const settle of [...pendingMeshes.values()]) settle(null);
+  pendingMeshes.clear();
   statusEl.textContent = "Restarting kernel…";
   delete statusEl.dataset.state;
   lastBuildSucceeded = false;
@@ -446,6 +481,25 @@ function showDesign(design: Design): void {
   }
 }
 
+/**
+ * Photograph what a script builds, for Claude's look-at-it round (D88).
+ *
+ * Builds the script in the worker, takes the mesh that comes back, and renders
+ * three views of it in the page. Returns nothing if anything is in the way —
+ * the round is an improvement, not a requirement, and a generation should not
+ * fail because a picture could not be taken.
+ */
+async function viewsOfScript(source: string): Promise<{ name: string; base64: string }[]> {
+  const built = await meshOfScript(source);
+  if (!built) return [];
+  try {
+    return renderViews(built);
+  } catch (error) {
+    console.warn("[browser-cad] could not render views for review:", error);
+    return [];
+  }
+}
+
 function onFormValidity(valid: boolean): void {
   formValid = valid;
   // Never export something the viewport is not showing.
@@ -552,6 +606,40 @@ fileInput.addEventListener("change", async () => {
  * file does, before it ever gets here (D58).
  */
 /**
+ * What the look-at-it round concluded, as a line above the assumptions.
+ *
+ * Worth saying out loud in every case. "Claude checked the rendering and
+ * revised it" is the difference between a part that was got right first time
+ * and one that was corrected — and when the round did not run at all, silence
+ * would imply it had.
+ */
+function describeReview(review: ReviewOutcome | undefined): string {
+  if (!review) return "";
+  switch (review.verdict) {
+    case "looks-right":
+      return "**Claude looked at the result and thought it was right.**\n\n";
+    case "revised":
+      return `**Claude looked at the result and revised it:** ${review.critique}\n\n`;
+    case "revision-failed":
+      return (
+        `**Claude wanted to change this** — ${review.critique} — **but its revision would ` +
+        `not build** (${review.problem}), so the original is what you have.\n\n`
+      );
+    case "not-run":
+      return `*The visual check did not run: ${review.why}.*\n\n`;
+  }
+}
+
+/** What the generation cost, from the tokens the API reported. */
+function showCost(usage: { inputTokens: number; outputTokens: number }[]): void {
+  if (usage.length === 0) {
+    aiCost.textContent = "";
+    return;
+  }
+  aiCost.textContent = describeCost(totalUsage(usage), usage.length);
+}
+
+/**
  * Show what the model actually replied, collapsed.
  *
  * Only the reply text, which is all the endpoint ever returns — no headers, no
@@ -589,7 +677,19 @@ aiGenerateButton.addEventListener("click", async () => {
   // Said before the first request, not after: a generation takes seconds, and
   // a button that just goes quiet looks broken.
   const say = (text: string, kind: "working" | "assumptions" | "error"): void => {
-    aiMessage.textContent = text;
+    /*
+     * Claude's note is prose it wrote, and it writes Markdown — `**Height:**`
+     * and bullet lists. Rendered as elements rather than shown with its
+     * asterisks on screen, and built as nodes rather than as markup, because
+     * the text is not ours (D87).
+     *
+     * Our own messages are plain and go in as text.
+     */
+    if (kind === "assumptions") {
+      renderNote(aiMessage, text);
+    } else {
+      aiMessage.replaceChildren(document.createTextNode(text));
+    }
     aiMessage.dataset.kind = kind;
   };
   say("Asking Claude…", "working");
@@ -599,6 +699,7 @@ aiGenerateButton.addEventListener("click", async () => {
       description,
       isDev: import.meta.env.DEV,
       tryScript,
+      renderViews: viewsOfScript,
       onAttempt: (attempt) =>
         say(
           attempt === 1
@@ -607,6 +708,8 @@ aiGenerateButton.addEventListener("click", async () => {
           "working",
         ),
     });
+
+    showCost(outcome.usage);
 
     if (!outcome.ok) {
       say(outcome.problem, "error");
@@ -631,12 +734,7 @@ aiGenerateButton.addEventListener("click", async () => {
     noteEl.textContent = `Loaded Claude's design${outcome.attempts > 1 ? " (on the retry)" : ""}`;
     // Claude writes scripts now (D74), so this may also be a change of lane.
     showDesign(outcome.design);
-    say(
-      outcome.assumptions === ""
-        ? "Claude noted no assumptions."
-        : `Claude's assumptions: ${outcome.assumptions}`,
-      "assumptions",
-    );
+    say(describeReview(outcome.review) + outcome.assumptions, "assumptions");
   } finally {
     aiGenerateButton.disabled = false;
   }
@@ -677,6 +775,11 @@ function onWorkerMessage(event: MessageEvent<WorkerResponse>): void {
 
   // A rehearsal's answer belongs to whoever asked for it, and to nothing else
   // on the page — no status line, no viewport, no export button.
+  if (message.type === "scriptMeshed") {
+    pendingMeshes.get(message.requestId)?.(message.mesh ?? null);
+    return;
+  }
+
   if (message.type === "scriptTried") {
     pendingTrials.get(message.requestId)?.(
       message.ok ? { ok: true } : { ok: false, problem: message.problem ?? "It did not build." },

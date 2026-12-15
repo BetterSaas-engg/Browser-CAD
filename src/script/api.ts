@@ -55,7 +55,7 @@ import {
   refuseOnMesh,
 } from "../organic/body";
 import type { Body } from "../organic/body";
-import { ball, block, difference, donut, rod, union } from "../organic/field";
+import { ball, block, cone as coneField, difference, donut, ellipsoid, rod, union } from "../organic/field";
 import type { Field, Vec3 } from "../organic/field";
 import { meshField } from "../organic/meshing";
 
@@ -996,7 +996,9 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
 /** One lump of a blob, as a script describes it. */
 interface BlobPart {
   ball?: unknown;
+  ellipsoid?: unknown;
   rod?: unknown;
+  cone?: unknown;
   block?: unknown;
   donut?: unknown;
   at?: unknown;
@@ -1029,9 +1031,14 @@ function blobPartField(raw: unknown, index: number): { field: Field; cut: boolea
   const where = `part ${index + 1} of the blob`;
   const cut = part.cut === true;
 
-  const kinds = (["ball", "rod", "block", "donut"] as const).filter((k) => part[k] !== undefined);
+  const kinds = (["ball", "ellipsoid", "rod", "cone", "block", "donut"] as const).filter(
+    (k) => part[k] !== undefined,
+  );
   if (kinds.length === 0) {
-    refuse(`${where} says nothing about what it is. Give it a ball, rod, block or donut.`);
+    refuse(
+      `${where} says nothing about what it is. Give it a ball, ellipsoid, rod, cone, ` +
+        "block or donut.",
+    );
   }
   if (kinds.length > 1) {
     refuse(`${where} is both a ${kinds[0]} and a ${kinds[1]}. Each part is one thing.`);
@@ -1046,6 +1053,37 @@ function blobPartField(raw: unknown, index: number): { field: Field; cut: boolea
           part.at === undefined ? [0, 0, 0] : readTriple(part.at, `${where}'s position`),
         ),
       };
+    case "ellipsoid":
+      return {
+        cut,
+        field: ellipsoid(
+          readTriple(part.ellipsoid, `${where}'s size`).map((n, axis) =>
+            positive(n, `${where}'s size on axis ${axis + 1}`),
+          ) as Vec3,
+          part.at === undefined ? [0, 0, 0] : readTriple(part.at, `${where}'s position`),
+        ),
+      };
+    case "cone": {
+      if (part.from === undefined || part.to === undefined) {
+        refuse(`${where} is a cone, so it needs \`from\` and \`to\` points.`);
+      }
+      const ends = part.cone;
+      if (!Array.isArray(ends) || ends.length !== 2) {
+        refuse(
+          `${where} is a cone, so it needs [startDiameter, endDiameter]. ` +
+            "Use a very small end diameter for a point, not zero.",
+        );
+      }
+      return {
+        cut,
+        field: coneField(
+          positive(ends[0], `${where}'s start diameter`),
+          positive(ends[1], `${where}'s end diameter`),
+          readTriple(part.from, `${where}'s start`),
+          readTriple(part.to, `${where}'s end`),
+        ),
+      };
+    }
     case "rod": {
       if (part.from === undefined || part.to === undefined) {
         refuse(`${where} is a rod, so it needs \`from\` and \`to\` points.`);

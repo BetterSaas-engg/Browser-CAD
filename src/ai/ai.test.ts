@@ -19,9 +19,13 @@ import type { ScriptTrial } from "./generateDesign";
 import { DEFAULT_MODEL, buildPrompt, handleGenerate } from "./aiEndpoint.node";
 import type { CallModelArgs, GenerateDeps } from "./aiEndpoint.node";
 import { GENERATE_PATH, MAX_DESCRIPTION_CHARACTERS } from "./aiTypes";
+import { describeCost, dollarsFor, totalUsage } from "./cost";
 
 /** A script that would build, as far as anything in this file can tell. */
 const GOOD_SCRIPT = "return box(40, 30, 20);";
+
+/** A model reply with made-up token counts, which is what callModel returns now. */
+const replied = (text: string) => ({ text, usage: { inputTokens: 2500, outputTokens: 300 } });
 
 /** A reply in the shape the instructions ask for: prose, then a fenced script. */
 const answer = (script = GOOD_SCRIPT, note = "Assumed 2 mm walls."): string =>
@@ -413,7 +417,7 @@ describe("the endpoint, with no network", () => {
   const deps = (over: Partial<GenerateDeps> = {}): GenerateDeps => ({
     apiKey: "sk-ant-test-not-a-real-key",
     model: DEFAULT_MODEL,
-    callModel: async () => answer(),
+    callModel: async () => replied(answer()),
     ...over,
   });
 
@@ -458,7 +462,7 @@ describe("the endpoint, with no network", () => {
       deps({
         callModel: async (args) => {
           seen = args;
-          return answer();
+          return replied(answer());
         },
       }),
     );
@@ -493,14 +497,14 @@ describe("the endpoint, with no network", () => {
   });
 
   it("caps an oversized reply rather than handing it on", async () => {
-    const result = await handleGenerate(body, deps({ callModel: async () => "x".repeat(70_000) }));
+    const result = await handleGenerate(body, deps({ callModel: async () => replied("x".repeat(70_000)) }));
     expect(result.status).toBe(502);
     expect(result.body.reason).toBe("too-large");
   });
 
   it("passes a good reply straight through, unparsed", async () => {
     const text = answer();
-    const result = await handleGenerate(body, deps({ callModel: async () => text }));
+    const result = await handleGenerate(body, deps({ callModel: async () => replied(text) }));
     expect(result.status).toBe(200);
     // The endpoint does not know what a design is — it returns the raw text and
     // lets the page be the authority (D59).
@@ -580,5 +584,214 @@ describe("dev mode only", () => {
     const huge = await run("x".repeat(MAX_DESCRIPTION_CHARACTERS + 1), [], true);
     expect(huge.outcome.ok).toBe(false);
     expect(huge.calls).toHaveLength(0);
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The look-at-it round (D88)
+ * ---------------------------------------------------------------------------
+ */
+
+/** Three pretend renderings. */
+const VIEWS = [
+  { name: "front", base64: "AAAA" },
+  { name: "side", base64: "BBBB" },
+  { name: "three-quarter", base64: "CCCC" },
+];
+
+const CAT = "return blob([{ ball: 40, at: [0, 0, 20] }], { blend: 6 });";
+const BETTER_CAT =
+  "return blob([{ ellipsoid: [60, 34, 34], at: [0, 0, 30] }, { cone: [16, 0.5], from: [0,8,48], to: [2,12,66] }], { blend: 7 });";
+
+/** A reply that criticises and sends a corrected script. */
+const revision = (critique: string, script: string): string =>
+  `${critique}\n\n\`\`\`js\n${script}\n\`\`\``;
+
+async function runWithReview(
+  replies: Parameters<typeof fakeFetch>[0],
+  options: { views?: typeof VIEWS; tryScript?: ScriptTrial } = {},
+) {
+  const { impl, calls } = fakeFetch(replies);
+  const outcome = await generateDesign({
+    description: "a cartoon cat figurine about 90 mm tall",
+    isDev: true,
+    tryScript: options.tryScript ?? alwaysBuilds,
+    renderViews: async () => options.views ?? VIEWS,
+    fetchImpl: impl,
+  });
+  return { outcome, calls };
+}
+
+describe("showing Claude what it built", () => {
+  it("sends the pictures and the script it is looking at", async () => {
+    const { calls } = await runWithReview([
+      { body: { text: answer(CAT) } },
+      { body: { text: "LOOKS RIGHT" } },
+    ]);
+    expect(calls).toHaveLength(2);
+    const review = calls[1] as { images: typeof VIEWS; priorScript: string; description: string };
+    expect(review.images).toEqual(VIEWS);
+    expect(review.priorScript).toBe(CAT);
+    // The original description goes with them: the question is whether it looks
+    // like *that*, and the pictures alone cannot say.
+    expect(review.description).toContain("cartoon cat");
+  });
+
+  it("keeps the original when Claude says it looks right", async () => {
+    /*
+     * The case that must not go wrong. A model asked "fix this" will always
+     * find something; the prompt asks for a verdict first, and a verdict of
+     * "right" has to mean the design is left alone.
+     */
+    const { outcome } = await runWithReview([
+      { body: { text: answer(CAT) } },
+      { body: { text: "LOOKS RIGHT" } },
+    ]);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.design.script.source).toBe(CAT);
+    expect(outcome.review).toEqual({ verdict: "looks-right" });
+  });
+
+  it("takes the revision when Claude says it is wrong and sends a better one", async () => {
+    const { outcome } = await runWithReview([
+      { body: { text: answer(CAT) } },
+      { body: { text: revision("The ears are round and the body is a ball.", BETTER_CAT) } },
+    ]);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.design.script.source).toBe(BETTER_CAT);
+    expect(outcome.review).toEqual({
+      verdict: "revised",
+      critique: "The ears are round and the body is a ball.",
+    });
+    // The critique joins the note, because it says what changed and why.
+    expect(outcome.assumptions).toContain("The ears are round");
+    expect(outcome.assumptions).toContain("Assumed 2 mm walls");
+  });
+
+  it("keeps the original when the revision does not build", async () => {
+    // The original is known to build; a revision is not. Falling back is the
+    // only safe direction, and the critique is still worth reading.
+    const trial: ScriptTrial = async (source) =>
+      source === BETTER_CAT ? { ok: false, problem: "Could not round the edges." } : { ok: true };
+    const { outcome } = await runWithReview(
+      [
+        { body: { text: answer(CAT) } },
+        { body: { text: revision("Too round.", BETTER_CAT) } },
+      ],
+      { tryScript: trial },
+    );
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.design.script.source).toBe(CAT);
+    expect(outcome.review).toEqual({
+      verdict: "revision-failed",
+      critique: "Too round.",
+      problem: "Could not round the edges.",
+    });
+  });
+
+  it("keeps the original when the review request itself fails", async () => {
+    const { outcome } = await runWithReview([
+      { body: { text: answer(CAT) } },
+      { body: { error: "Rate limited" }, status: 429 },
+    ]);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.design.script.source).toBe(CAT);
+    expect(outcome.review?.verdict).toBe("not-run");
+  });
+
+  it("skips the round when there is nothing to render with", async () => {
+    // A page without WebGL, or a caller that did not ask for it. The generation
+    // succeeds and says the check did not happen, rather than being silent
+    // about it — silence would read as "it passed".
+    const { outcome, calls } = await run("a cat", [{ body: { text: answer(CAT) } }]);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.review).toEqual({
+      verdict: "not-run",
+      why: "this page cannot render the part",
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("skips the round when nothing could be rendered", async () => {
+    const { outcome, calls } = await runWithReview([{ body: { text: answer(CAT) } }], { views: [] });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.review).toEqual({
+      verdict: "not-run",
+      why: "the part could not be rendered",
+    });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("never asks twice, however much Claude wants to keep going", async () => {
+    // One round. A third call would be a model talking itself into changes.
+    const { calls } = await runWithReview([
+      { body: { text: answer(CAT) } },
+      { body: { text: revision("Still not right.", BETTER_CAT) } },
+      { body: { text: revision("And again.", CAT) } },
+    ]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("does not review a script that never built", async () => {
+    // Nothing to photograph, and nothing to ask about.
+    const { outcome, calls } = await runWithReview(
+      [{ body: { text: answer(CAT) } }, { body: { text: answer(CAT) } }],
+      { tryScript: failsTimes(2, "Could not round the edges.") },
+    );
+    expect(outcome.ok).toBe(false);
+    expect(calls).toHaveLength(2);
+  });
+});
+
+describe("what a generation cost", () => {
+  it("adds up every call the API charged for", async () => {
+    const { outcome } = await runWithReview([
+      { body: { text: answer(CAT), usage: { inputTokens: 2600, outputTokens: 400 } } },
+      { body: { text: "LOOKS RIGHT", usage: { inputTokens: 3100, outputTokens: 20 } } },
+    ]);
+    expect(outcome.usage).toEqual([
+      { inputTokens: 2600, outputTokens: 400 },
+      { inputTokens: 3100, outputTokens: 20 },
+    ]);
+  });
+
+  it("reports usage on a failure too, because a failure still costs money", async () => {
+    const { outcome } = await run("a cat", [
+      { body: { text: "no script here", usage: { inputTokens: 2600, outputTokens: 30 } } },
+      { body: { text: "still none", usage: { inputTokens: 2700, outputTokens: 25 } } },
+    ]);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.usage).toHaveLength(2);
+  });
+
+  it("prices it from the tokens rather than guessing", () => {
+    // $2 per million in, $10 per million out, checked on 2026-12-15.
+    expect(dollarsFor({ inputTokens: 1_000_000, outputTokens: 1_000_000 })).toBeCloseTo(12, 6);
+    expect(
+      dollarsFor(
+        totalUsage([
+          { inputTokens: 2600, outputTokens: 400 },
+          { inputTokens: 3100, outputTokens: 20 },
+        ]),
+      ),
+    ).toBeCloseTo((5700 * 2) / 1e6 + (420 * 10) / 1e6, 9);
+  });
+
+  it("shows cents below a dollar, because a tenth of a cent reads as nothing", () => {
+    expect(describeCost({ inputTokens: 5700, outputTokens: 420 }, 2)).toBe(
+      "1.6¢ — 2 calls, 5,700 in / 420 out",
+    );
+    expect(describeCost({ inputTokens: 2_000_000, outputTokens: 0 }, 9)).toMatch(/^\$4\.00 — 9 calls/);
+  });
+
+  it("says nothing at all when no call was made", () => {
+    expect(totalUsage([])).toEqual({ inputTokens: 0, outputTokens: 0 });
   });
 });

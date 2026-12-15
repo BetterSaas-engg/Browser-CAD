@@ -9,7 +9,8 @@
 import { setOC } from "replicad";
 import initOpenCascade from "replicad-opencascadejs";
 import wasmUrl from "replicad-opencascadejs/wasm?url";
-import { buildDesign, buildScriptShape } from "./build";
+import { buildDesign, buildScriptShape, toPartMesh } from "./build";
+import { bodyDisplayMesh } from "../organic/body";
 import { designStl } from "./stl";
 import { catalog } from "../shapes/shapeLibrary";
 import { loadBundledFonts } from "../shapes/bundledFonts";
@@ -33,7 +34,15 @@ export type WorkerRequest =
    * is what lets a generated script be retried with the real reason it failed
    * instead of being applied and breaking in front of the user (D75).
    */
-  | { type: "tryScript"; requestId: number; source: string };
+  | { type: "tryScript"; requestId: number; source: string }
+  /**
+   * Build a script and send its mesh back without applying anything.
+   *
+   * The same rehearsal as `tryScript`, keeping the triangles instead of
+   * throwing them away — so the page can photograph what a generated script
+   * built for Claude to look at (D88) without paying for a second build.
+   */
+  | { type: "meshScript"; requestId: number; source: string };
 
 /**
  * Why something did not happen.
@@ -65,6 +74,8 @@ export type WorkerResponse =
   | { type: "stl"; filename: string; bytes: ArrayBuffer }
   /** The answer to `tryScript`. Never an error: not building is the answer. */
   | { type: "scriptTried"; requestId: number; ok: boolean; problem?: string }
+  /** The answer to `meshScript`. No mesh means it did not build. */
+  | { type: "scriptMeshed"; requestId: number; mesh?: PartMesh }
   | { type: "error"; kind: ErrorKind; message: string; stack?: string };
 
 /**
@@ -165,6 +176,24 @@ ctx.onmessage = async (event) => {
             ok: false,
             problem: error instanceof Error ? error.message : String(error),
           });
+        }
+        break;
+      }
+      case "meshScript": {
+        /*
+         * As `tryScript`, but the mesh comes back. A script that does not build
+         * answers with no mesh rather than an error: the caller is taking a
+         * photograph, and "there was nothing to photograph" is an answer.
+         */
+        try {
+          const { body } = buildScriptShape(request.source, {});
+          const mesh = bodyDisplayMesh(body, toPartMesh);
+          ctx.postMessage(
+            { type: "scriptMeshed", requestId: request.requestId, mesh },
+            meshBuffers(mesh),
+          );
+        } catch {
+          ctx.postMessage({ type: "scriptMeshed", requestId: request.requestId });
         }
         break;
       }

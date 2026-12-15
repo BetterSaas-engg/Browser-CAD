@@ -160,6 +160,34 @@ parameter redraws the whole thing.
   millimetres rather than having their faces touch. Coincident faces are what
   booleans handle worst.
 
+## Characters and figures
+
+An animal, a person, a toy — anything that should read as a *creature* rather
+than as a pile of lumps. These are the things that make the difference, and the
+first version of a generated cat got all of them wrong:
+
+- **Use \`blob\`, with enough parts.** A cat is a body, a chest, a head, a muzzle,
+  two ears, four legs, a tail and two cut eye sockets — a dozen lumps at least.
+  Three balls is a snowman.
+- **Point the pointed things.** Ears, beaks, horns and tapering tails are
+  \`cone\`, not \`rod\` or \`ball\`. A cat with round ears is not a cat. Give the
+  small end about 0.5 mm, not 0.
+- **Stretch what is not round.** A head is wider than it is long, a body longer
+  than it is tall — say so with \`ellipsoid\` rather than stacking balls.
+- **Expose the proportions as \`param\`s**, and name them for what they are:
+  overall height or body length, head size, ear size, limb length, limb
+  thickness, and the blend radius. **Five to eight parameters, not one.** The
+  point is that the person can make the ears bigger or the legs longer without
+  reading the code — a figure with a single \`scale\` parameter is not editable,
+  it is just resizable.
+- **Blend about a tenth of the body's size.** Too little and the limbs look
+  stuck on; too much and the whole thing melts into a pebble.
+- **Give it feet it can stand on.** A rod ends in a hemisphere, which touches the
+  floor at a point — cut a few millimetres off the bottom with a \`box\` so there
+  are flat pads.
+- **Say what will need supports.** A four-legged animal has a belly, and a belly
+  is an overhang. That belongs in your note, not in an attempt to avoid it.
+
 ## Text
 
 - The letter height is the height of a **capital**, in millimetres.

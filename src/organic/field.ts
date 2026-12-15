@@ -149,6 +149,101 @@ export function block(size: Vec3, at: Vec3 = [0, 0, 0], round = 0): Field {
   };
 }
 
+/**
+ * A tapered rod: the hull of two spheres of different sizes.
+ *
+ * The shape `rod` could not make, and the reason a generated cat read as a blob
+ * — an ear is a cone, and every lump available was round at both ends. This is
+ * the exact distance to the convex hull of a sphere at each end, which is a
+ * cone with spherical caps: point it and you have an ear, a horn, a tail or a
+ * beak; leave both ends equal and it is a rod.
+ *
+ * The arithmetic follows Inigo Quilez's derivation of the round-cone distance.
+ * The surface has three regions — near the small cap, near the large cap, and
+ * the conical side between them — and `a2`, the squared length of the slanted
+ * side, is what decides which one a point is nearest.
+ */
+export function cone(startDiameter: number, endDiameter: number, from: Vec3, to: Vec3): Field {
+  const r1 = startDiameter / 2;
+  const r2 = endDiameter / 2;
+
+  const bax = to[0] - from[0];
+  const bay = to[1] - from[1];
+  const baz = to[2] - from[2];
+  const l2 = bax * bax + bay * bay + baz * baz;
+  const rr = r1 - r2;
+  const a2 = l2 - rr * rr;
+
+  // A taper steeper than the distance between the ends has no cone: the small
+  // sphere sits inside the large one, and the shape is just the large one.
+  if (l2 === 0 || a2 <= 0) return ball(Math.max(startDiameter, endDiameter), r1 >= r2 ? from : to);
+
+  const il2 = 1 / l2;
+  const sign = (n: number): number => (n < 0 ? -1 : 1);
+
+  return {
+    distance: (px, py, pz) => {
+      const pax = px - from[0];
+      const pay = py - from[1];
+      const paz = pz - from[2];
+
+      const y = pax * bax + pay * bay + paz * baz;
+      const z = y - l2;
+
+      // The component of `pa` perpendicular to the axis, scaled by l2.
+      const xpx = pax * l2 - bax * y;
+      const xpy = pay * l2 - bay * y;
+      const xpz = paz * l2 - baz * y;
+      const x2 = xpx * xpx + xpy * xpy + xpz * xpz;
+
+      const y2 = y * y * l2;
+      const z2 = z * z * l2;
+      const k = sign(rr) * rr * rr * x2;
+
+      if (sign(z) * a2 * z2 > k) return Math.sqrt(x2 + z2) * il2 - r2;
+      if (sign(y) * a2 * y2 < k) return Math.sqrt(x2 + y2) * il2 - r1;
+      return (Math.sqrt(x2 * a2 * il2) + y * rr) * il2 - r1;
+    },
+    bounds: unionBox(boxAround(from, r1), boxAround(to, r2)),
+  };
+}
+
+/**
+ * A squashed or stretched sphere.
+ *
+ * A head is not a ball and a body is not a ball; both are longer one way than
+ * another, and saying so with one lump is clearer than stacking three.
+ *
+ * **This is the one primitive whose distance is approximate.** There is no
+ * closed form for the distance to an ellipsoid — it needs a root of a sextic —
+ * so this is the standard bounded approximation, which is exact on the axes and
+ * slightly under elsewhere. What that costs in practice: a blend against an
+ * ellipsoid is a little tighter than the radius asked for, on the order of the
+ * difference between its axes. The surface itself is in the right place, which
+ * is what matters; a test pins the axes to a micron.
+ */
+export function ellipsoid(size: Vec3, at: Vec3 = [0, 0, 0]): Field {
+  const rx = size[0] / 2;
+  const ry = size[1] / 2;
+  const rz = size[2] / 2;
+
+  return {
+    distance: (x, y, z) => {
+      const px = x - at[0];
+      const py = y - at[1];
+      const pz = z - at[2];
+      const k0 = Math.hypot(px / rx, py / ry, pz / rz);
+      if (k0 === 0) return -Math.min(rx, ry, rz);
+      const k1 = Math.hypot(px / (rx * rx), py / (ry * ry), pz / (rz * rz));
+      return (k0 * (k0 - 1)) / k1;
+    },
+    bounds: {
+      min: [at[0] - rx, at[1] - ry, at[2] - rz],
+      max: [at[0] + rx, at[1] + ry, at[2] + rz],
+    },
+  };
+}
+
 /** A doughnut lying flat in the XY plane. */
 export function donut(ringDiameter: number, tubeDiameter: number, at: Vec3 = [0, 0, 0]): Field {
   const ring = ringDiameter / 2;

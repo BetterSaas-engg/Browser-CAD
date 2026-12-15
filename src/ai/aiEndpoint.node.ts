@@ -23,7 +23,13 @@ import {
   MAX_ANSWER_CHARACTERS,
   MAX_DESCRIPTION_CHARACTERS,
 } from "./aiTypes.ts";
-import type { GenerateFailure, GenerateRequest, GenerateResponse } from "./aiTypes.ts";
+import { LOOKS_RIGHT } from "./reviewSentinel.ts";
+import type {
+  GenerateFailure,
+  GenerateRequest,
+  GenerateResponse,
+  TokenUsage,
+} from "./aiTypes.ts";
 
 /**
  * The model, overridable in `.env.local`.
@@ -44,13 +50,24 @@ const MAX_OUTPUT_TOKENS = 8_000;
 /** How long the endpoint waits on the API before giving up. */
 const API_TIMEOUT_MS = 75_000;
 
+/** The review round sends three views; nothing legitimate sends more. */
+const MAX_IMAGES = 4;
+
+/**
+ * The largest image, in base64 characters.
+ *
+ * A 320-square PNG of a grey part is 20–60 kB, so 400 kB is generous for a
+ * picture and small enough that a mistake cannot become a bill.
+ */
+const MAX_IMAGE_CHARACTERS = 400_000;
+
 /** Everything the handler needs, injected so tests never touch the network. */
 export interface GenerateDeps {
   /** The key, or undefined when it is not configured. Never logged. */
   apiKey: string | undefined;
   model: string;
   /** Makes the actual call. Replaced in tests. */
-  callModel(args: CallModelArgs): Promise<string>;
+  callModel(args: CallModelArgs): Promise<ModelReply>;
 }
 
 export interface CallModelArgs {
@@ -59,6 +76,14 @@ export interface CallModelArgs {
   system: string;
   /** The user turn, already assembled. */
   prompt: string;
+  /** Pictures to send with it, for the look-at-it round (D88). */
+  images?: { name: string; base64: string }[];
+}
+
+/** What the model said, and what it cost. */
+export interface ModelReply {
+  text: string;
+  usage: TokenUsage;
 }
 
 /** A reply, with the status the endpoint should send it under. */
@@ -96,6 +121,32 @@ export function buildPrompt(request: GenerateRequest): string {
     }
   }
 
+  /*
+   * The review round: the script built, and here is what it looks like.
+   *
+   * Phrased to invite a verdict rather than a change. A model asked "fix this"
+   * will always find something to fix, and a script that was already right
+   * would come back altered for the sake of it — so the first thing asked for
+   * is a judgement, and the correction is conditional on that judgement.
+   */
+  if (request.images && request.images.length > 0 && request.priorScript) {
+    const views = request.images.map((image) => image.name).join(", ");
+    parts.push(
+      `Your script built successfully. Here is what it actually looks like, rendered from ${views}:`,
+    );
+    parts.push(
+      "Look at the pictures and answer honestly: **does this read as what was asked for?**\n\n" +
+        `- If it does, reply with exactly ${LOOKS_RIGHT} and nothing else. Do not send a ` +
+        "script. A design that is already right must not be changed.\n" +
+        "- If it does not, say in one sentence what is wrong with it — too round, " +
+        "proportions off, a feature missing or in the wrong place — and then send a " +
+        "corrected script in a fenced code block.\n\n" +
+        "Judge the shape, not the finish: it is rendered in plain grey clay with no " +
+        "colour or texture, and that is expected. This is the script you are looking at:" +
+        `\n\n${request.priorScript}`,
+    );
+  }
+
   return parts.join("\n\n");
 }
 
@@ -121,6 +172,34 @@ function readRequest(body: unknown): { ok: true; request: GenerateRequest } | Ha
     return fail(400, "bad-request", "The request carried no instructions.");
   }
 
+  /*
+   * Images are checked here rather than trusted. The endpoint is the only thing
+   * that talks to a paid API, so anything that could inflate a request is worth
+   * bounding: three views at 320 square is about 420 tokens, and a megabyte of
+   * base64 arriving instead would be a bill.
+   */
+  const images: { name: string; base64: string }[] = [];
+  if (Array.isArray(record.images)) {
+    if (record.images.length > MAX_IMAGES) {
+      return fail(400, "too-large", `At most ${MAX_IMAGES} images may be sent with a request.`);
+    }
+    for (const raw of record.images) {
+      const image = raw as { name?: unknown; base64?: unknown };
+      if (typeof image?.base64 !== "string" || typeof image?.name !== "string") {
+        return fail(400, "bad-request", "Each image needs a name and base64 data.");
+      }
+      if (image.base64.length > MAX_IMAGE_CHARACTERS) {
+        return fail(
+          400,
+          "too-large",
+          `An image was ${image.base64.length.toLocaleString()} characters, over the ` +
+            `${MAX_IMAGE_CHARACTERS.toLocaleString()} limit.`,
+        );
+      }
+      images.push({ name: image.name, base64: image.base64 });
+    }
+  }
+
   return {
     ok: true,
     request: {
@@ -128,6 +207,8 @@ function readRequest(body: unknown): { ok: true; request: GenerateRequest } | Ha
       system: record.system,
       priorError: typeof record.priorError === "string" ? record.priorError : undefined,
       priorAnswer: typeof record.priorAnswer === "string" ? record.priorAnswer : undefined,
+      priorScript: typeof record.priorScript === "string" ? record.priorScript : undefined,
+      images: images.length > 0 ? images : undefined,
     },
   };
 }
@@ -151,17 +232,19 @@ export async function handleGenerate(body: unknown, deps: GenerateDeps): Promise
   const read = readRequest(body);
   if (!("ok" in read)) return read;
 
-  let text: string;
+  let reply: ModelReply;
   try {
-    text = await deps.callModel({
+    reply = await deps.callModel({
       apiKey: deps.apiKey,
       model: deps.model,
       system: read.request.system,
       prompt: buildPrompt(read.request),
+      images: read.request.images,
     });
   } catch (error) {
     return describeCallFailure(error, deps.model);
   }
+  const text = reply.text;
 
   if (text.length > MAX_ANSWER_CHARACTERS) {
     return fail(
@@ -172,7 +255,7 @@ export async function handleGenerate(body: unknown, deps: GenerateDeps): Promise
     );
   }
 
-  return { status: 200, body: { text } };
+  return { status: 200, body: { text, usage: reply.usage } };
 }
 
 /**
@@ -240,14 +323,32 @@ export async function callAnthropic({
   model,
   system,
   prompt,
-}: CallModelArgs): Promise<string> {
+  images,
+}: CallModelArgs): Promise<ModelReply> {
   const client = new Anthropic({ apiKey, timeout: API_TIMEOUT_MS, maxRetries: 1 });
+
+  /*
+   * Pictures first, then the words.
+   *
+   * The documented guidance for image prompts is that a model reads an image
+   * better when it arrives before the question about it, so the views go at the
+   * head of the turn and the question after them.
+   */
+  const content: Anthropic.ContentBlockParam[] = [
+    ...(images ?? []).map(
+      (image): Anthropic.ContentBlockParam => ({
+        type: "image",
+        source: { type: "base64", media_type: "image/png", data: image.base64 },
+      }),
+    ),
+    { type: "text", text: prompt },
+  ];
 
   const response = await client.messages.create({
     model,
     max_tokens: MAX_OUTPUT_TOKENS,
     system,
-    messages: [{ role: "user", content: prompt }],
+    messages: [{ role: "user", content }],
   });
 
   if (response.stop_reason === "refusal") {
@@ -267,7 +368,13 @@ export async function callAnthropic({
     .join("");
 
   if (text.trim() === "") throw new Error("The model returned an empty reply.");
-  return text;
+  return {
+    text,
+    usage: {
+      inputTokens: response.usage.input_tokens,
+      outputTokens: response.usage.output_tokens,
+    },
+  };
 }
 
 /** Read a request body as text, with a cap so a huge POST cannot exhaust memory. */

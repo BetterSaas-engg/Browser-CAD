@@ -503,6 +503,22 @@ const ORGANIC: ApiGroup = {
       summary: "A sphere. The body of an animal, a head, a joint.",
     },
     {
+      name: "blob.ellipsoid",
+      signature: "{ ellipsoid: [w, d, h], at: [x, y, z] }",
+      summary:
+        "A squashed or stretched ball. A head is longer than it is wide and a body is " +
+        "longer still — one ellipsoid says that more clearly than three balls in a row.",
+    },
+    {
+      name: "blob.cone",
+      signature: "{ cone: [startDiameter, endDiameter], from: [x, y, z], to: [x, y, z] }",
+      summary:
+        "A **tapered** rod — the shape `rod` cannot make. This is what a pointed ear, a " +
+        "horn, a beak or a tapering tail is. Give the small end a tiny diameter rather " +
+        "than zero: 0.5 mm reads as a point and 0 has no surface to measure.",
+      example: '{ cone: [18, 0.5], from: [0, 12, 40], to: [2, 16, 62] }',
+    },
+    {
       name: "blob.rod",
       signature: "{ rod: diameter, from: [x, y, z], to: [x, y, z] }",
       summary:

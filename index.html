@@ -459,6 +459,30 @@
       }
       #ai-message[data-kind="assumptions"] {
         color: #e8b06a;
+        /* The note is rendered as paragraphs and lists now, so the pre-wrap that
+           preserved its newlines would double every gap. */
+        white-space: normal;
+      }
+      #ai-message p {
+        margin: 0 0 0.3rem;
+      }
+      #ai-message p:last-child {
+        margin-bottom: 0;
+      }
+      #ai-message ul {
+        margin: 0.15rem 0 0.3rem;
+        padding-left: 1.1rem;
+      }
+      #ai-message li {
+        margin-bottom: 0.1rem;
+      }
+      #ai-message strong {
+        color: #f0c68a;
+      }
+      #ai-message code {
+        font-family: ui-monospace, monospace;
+        font-size: 0.95em;
+        color: #c8ced5;
       }
       #ai-message[data-kind="error"] {
         color: #ff8a8a;
@@ -466,6 +490,18 @@
       /* The raw replies, for diagnosing a failure. Spans the bar like the
          message, and is bounded so a long design cannot push the viewport out
          of the window (D27). */
+      /* The price of the last generation. Quiet: it is there to be glanced at,
+         not read. */
+      #ai-cost {
+        grid-column: 1 / -1;
+        margin: 0;
+        font-size: 0.66rem;
+        font-variant-numeric: tabular-nums;
+        color: #7d8793;
+      }
+      #ai-cost:empty {
+        display: none;
+      }
       #ai-details {
         grid-column: 1 / -1;
         font-size: 0.7rem;
@@ -669,6 +705,8 @@
       </label>
       <button id="ai-generate" type="button">Generate</button>
       <p id="ai-message"></p>
+      <!-- What the last generation cost, from the API's own token counts. -->
+      <p id="ai-cost"></p>
       <!-- Collapsed by default: this is for working out why a generation failed,
            not something to read on a good run. Filled in by main.ts. -->
       <details id="ai-details" hidden>

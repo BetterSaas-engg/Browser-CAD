@@ -30,12 +30,36 @@ export interface GenerateRequest {
   priorError?: string;
   /** The JSON the previous attempt produced, so the model can see its mistake. */
   priorAnswer?: string;
+  /**
+   * Pictures of what the previous attempt built, for the look-at-it round.
+   *
+   * Base64 PNGs, no data-URL prefix. Present only on the review request (D88),
+   * where the question is not "does it build" but "does it look like what was
+   * asked for".
+   */
+  images?: { name: string; base64: string }[];
+  /** The script those pictures are of, so the model can correct it. */
+  priorScript?: string;
+}
+
+/**
+ * What a request cost, as the API reported it.
+ *
+ * Carried back so the page can show a figure rather than an estimate. D63's
+ * cost entry was arithmetic on character counts and admitted it was a guess;
+ * this is the number itself.
+ */
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
 }
 
 /** What the endpoint sends back. Exactly one of `text` or `error`. */
 export interface GenerateResponse {
   /** The model's raw answer, still to be parsed and validated by the page. */
   text?: string;
+  /** What this call cost. Absent on a failure that never reached the API. */
+  usage?: TokenUsage;
   /** Why it could not be done, in words meant for the user. */
   error?: string;
   /** Machine-readable reason, so the page can phrase its own message. */

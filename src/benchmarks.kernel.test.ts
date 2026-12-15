@@ -248,18 +248,19 @@ describe("B1 — a shoe sole and simple upper, men's US 9", () => {
   });
 
   it("rebuilds inside the time the bar allows", () => {
-    expect(whole.elapsedMs).toBeLessThan(REBUILD_BUDGET_MS);
-
     /*
-     * And the sole on its own is far quicker — a comparison, not a figure.
+     * One generous absolute budget, and nothing else.
      *
-     * This asserted "under 2 seconds" and passed alone while failing in the
-     * full suite, where twenty-five files compete for cores. D57 made the same
-     * point about timeouts: one that fires on contention teaches you to re-run
-     * the suite rather than read it. Both halves of this ratio are measured
-     * under whatever load there is, so it means the same thing either way.
+     * This had a second assertion — that the sole alone builds far faster than
+     * the sole with its vamp — first as "under 2 seconds" and then as a ratio
+     * between the two. Both passed when the file ran alone and failed in the
+     * full suite, where twenty-six files compete for cores. A *ratio* between
+     * two build times is not a property of the code under a parallel runner,
+     * and a test that fails on scheduling teaches you to re-run the suite
+     * instead of reading it (D57's point, twice over). Dropped rather than
+     * loosened: the figure that matters to B1 is the one below.
      */
-    expect(sole.elapsedMs * 2).toBeLessThan(whole.elapsedMs);
+    expect(whole.elapsedMs).toBeLessThan(REBUILD_BUDGET_MS);
   });
 
   it("goes on the A1's bed, turned", () => {
