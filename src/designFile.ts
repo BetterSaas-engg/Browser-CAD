@@ -10,7 +10,8 @@
  * in — a file that loses an item silently is worse than one that will not load.
  */
 import { DESIGN_VERSION, OLDEST_READABLE_VERSION, TRANSFORM_PARAMS } from "./design";
-import type { Design, DesignItem, Operation, Vec3 } from "./design";
+import type { Design, DesignItem, DesignMesh, Operation, Vec3 } from "./design";
+import { decodeMesh } from "./meshio/payload";
 import { MAX_SCRIPT_CHARACTERS } from "./script/sandbox";
 import type {
   ChoiceParamSpec,
@@ -272,6 +273,45 @@ function readScript(raw: unknown): { script: { source: string; params: Record<st
 }
 
 /**
+ * Check an imported mesh carried in a design.
+ *
+ * The payload is decoded here rather than only when it is built, because the
+ * whole point of validation is that a file which will not work is rejected at
+ * the door with a reason, not several steps later as a kernel error. Decoding a
+ * few hundred thousand floats to check them is not cheap, but it happens once
+ * per Open rather than once per keystroke.
+ */
+function readMesh(raw: unknown): { mesh: DesignMesh } | { problem: string } {
+  if (!isPlainObject(raw)) return { problem: `"mesh" must be an object with a "payload".` };
+
+  const extra = unknownKeys(raw, ["filename", "payload", "notes"]);
+  if (extra.length) return { problem: `The mesh has unexpected fields: ${extra.join(", ")}.` };
+
+  if (typeof raw.payload !== "string") return { problem: `The mesh's "payload" must be a string.` };
+  if (raw.filename !== undefined && typeof raw.filename !== "string") {
+    return { problem: `The mesh's "filename" must be a string.` };
+  }
+  if (raw.notes !== undefined && !Array.isArray(raw.notes)) {
+    return { problem: `The mesh's "notes" must be an array of strings.` };
+  }
+  const notes = (raw.notes ?? []) as unknown[];
+  if (notes.some((note) => typeof note !== "string")) {
+    return { problem: `The mesh's "notes" must be an array of strings.` };
+  }
+
+  const decoded = decodeMesh(raw.payload);
+  if (!decoded.ok) return { problem: decoded.problem };
+
+  return {
+    mesh: {
+      filename: raw.filename ?? "an imported mesh",
+      payload: raw.payload,
+      notes: notes as string[],
+    },
+  };
+}
+
+/**
  * Check an unknown value really is a design this app can build, against the
  * live shape catalogue. Returns the design or the first thing wrong with it.
  *
@@ -282,7 +322,7 @@ function readScript(raw: unknown): { script: { source: string; params: Record<st
 export function validateDesign(value: unknown, catalog: ShapeCatalogEntry[]): LoadResult {
   if (!isPlainObject(value)) return fail("A design must be a JSON object.");
 
-  const extra = unknownKeys(value, ["version", "items", "script"]);
+  const extra = unknownKeys(value, ["version", "items", "script", "mesh"]);
   if (extra.length) return fail(`Unexpected fields at the top level: ${extra.join(", ")}.`);
 
   if (!("version" in value)) {
@@ -296,23 +336,36 @@ export function validateDesign(value: unknown, catalog: ShapeCatalogEntry[]): Lo
     );
   }
 
-  const hasItems = "items" in value;
-  const hasScript = "script" in value;
-  if (hasItems && hasScript) {
-    return fail(`A design has either "items" or a "script", not both.`);
+  const kinds = (["items", "script", "mesh"] as const).filter((key) => key in value);
+  if (kinds.length > 1) {
+    return fail(`A design is one of "items", a "script" or a "mesh" — this one has ${kinds.join(" and ")}.`);
   }
-  if (!hasItems && !hasScript) {
-    return fail(`A design needs either "items" or a "script".`);
+  if (kinds.length === 0) {
+    return fail(`A design needs either "items", a "script" or a "mesh".`);
   }
 
-  if (hasScript) {
+  if (kinds[0] === "mesh") {
+    // Imported meshes arrived in version 3, so a file claiming an earlier
+    // version and carrying one is wrong about what it contains.
+    if (version < DESIGN_VERSION) {
+      return fail(
+        `This design says version ${version}, but version ${version} has no imported meshes. ` +
+          `A design with a mesh is version ${DESIGN_VERSION}.`,
+      );
+    }
+    const result = readMesh(value.mesh);
+    if ("problem" in result) return fail(`This design's mesh could not be read. ${result.problem}`);
+    return { ok: true, design: { version: DESIGN_VERSION, mesh: result.mesh } };
+  }
+
+  if (kinds[0] === "script") {
     // Version 1 predates the script lane, so a file claiming both is either
     // hand-written or from somewhere else, and its version number is wrong
     // about what it contains.
-    if (version < DESIGN_VERSION) {
+    if (version < 2) {
       return fail(
         `This design says version ${version}, but version ${version} has no scripts. ` +
-          `A design with a script is version ${DESIGN_VERSION}.`,
+          "A design with a script is version 2 or later.",
       );
     }
     const result = readScript(value.script);

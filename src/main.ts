@@ -4,9 +4,14 @@
  * worker, and arrives here as plain data.
  */
 import type { WorkerRequest, WorkerResponse } from "./kernel/worker";
-import type { Design, ItemDesign, ScriptDesign } from "./design";
+import type { Design, ItemDesign, MeshDesign, ScriptDesign } from "./design";
 import type { ShapeCatalogEntry } from "./shapes/shapeLibrary";
-import { DESIGN_VERSION, defaultDesign, defaultScriptDesign, isScriptDesign } from "./design";
+import { DESIGN_VERSION, defaultDesign, defaultScriptDesign, isMeshDesign, isScriptDesign } from "./design";
+import { importMesh } from "./meshio/importMesh";
+import { encodeMesh } from "./meshio/payload";
+import { describeRepair } from "./meshio/repair";
+import { createMeshControls } from "./ui/meshControls";
+import { isRefusal } from "./refusal";
 import { bedAdvice, describeSize } from "./printer";
 import { isExportFormat } from "./kernel/exportFormats";
 import { autosave, parseDesign, restoreAutosave, serialiseDesign, validateDesign } from "./designFile";
@@ -53,6 +58,7 @@ const exportFormat = requireElement("#export-format") as HTMLSelectElement;
 const noteEl = requireElement("#note");
 const shapesTab = requireElement("#lane-shapes") as HTMLButtonElement;
 const scriptTab = requireElement("#lane-script") as HTMLButtonElement;
+const meshTab = requireElement("#lane-mesh") as HTMLButtonElement;
 const aiDescription = requireElement("#ai-description") as HTMLTextAreaElement;
 const aiGenerateButton = requireElement("#ai-generate") as HTMLButtonElement;
 /** Progress, assumptions and refusals for the AI bar, kept out of #error. */
@@ -378,6 +384,11 @@ const lanes = createLaneSwitcher({
     setActiveTab: (kind) => {
       shapesTab.setAttribute("aria-pressed", String(kind === "shapes"));
       scriptTab.setAttribute("aria-pressed", String(kind === "script"));
+      meshTab.setAttribute("aria-pressed", String(kind === "mesh"));
+      // Enabled only while it is the lane on screen: there is no way to switch
+      // *to* an imported mesh, only to open one, so a clickable tab would be a
+      // button that does nothing.
+      meshTab.disabled = kind !== "mesh";
       // A breadcrumb, so a console says what the sidebar did and when. Two
       // sidebar bugs have now reached AK's screen, and both were reported from
       // a screenshot with no way to see the sequence that led to it.
@@ -392,10 +403,26 @@ const lanes = createLaneSwitcher({
      * to be cleared away.
      */
     describeMismatch: (kind) => {
-      const wanted = kind === "script" ? "#script-source" : "#item-list";
-      const stale = kind === "script" ? "#item-list" : "#script-source";
-      if (!controlsEl.querySelector(wanted)) return `the sidebar has no ${wanted} in it`;
-      if (controlsEl.querySelector(stale)) return `the sidebar still holds ${stale}`;
+      /*
+       * One marker per lane, each the thing only that lane puts in the sidebar:
+       * the item editor's list, the script editor's textarea, the imported
+       * mesh's summary line. Checking that the wanted one is present *and*
+       * that neither of the others is catches a lane that failed to mount and
+       * one that failed to be cleared away.
+       */
+      const markers: Record<typeof kind, string> = {
+        shapes: "#item-list",
+        script: "#script-source",
+        mesh: "#mesh-summary",
+      };
+      if (!controlsEl.querySelector(markers[kind])) {
+        return `the sidebar has no ${markers[kind]} in it`;
+      }
+      for (const [other, selector] of Object.entries(markers)) {
+        if (other !== kind && controlsEl.querySelector(selector)) {
+          return `the sidebar still holds ${selector}`;
+        }
+      }
       return null;
     },
   },
@@ -413,6 +440,30 @@ const lanes = createLaneSwitcher({
       reset: () => items.reset(),
       notify: (text) => items.notify(text),
       destroy: () => items.destroy(),
+    };
+  },
+  makeMeshControls: (design) => {
+    const mesh = createMeshControls(controlsEl, {
+      initialDesign: design,
+      onChange: onDesignChanged,
+      // An imported mesh has nothing to reset to, so "start over" means a
+      // fresh design in the shapes lane — the same thing New does, and it asks
+      // the same question first because it throws the import away.
+      onReset: () => {
+        if (!window.confirm("Start a new design? The imported mesh will be discarded.")) return;
+        clearError();
+        noteEl.textContent = "";
+        showDesign(defaultDesign(shapeCatalog));
+      },
+    });
+    return {
+      kind: "mesh",
+      current: () => mesh.current(),
+      replace: (next) => mesh.replace(next as MeshDesign),
+      // Nothing to reset to; New is what starts over, through `onReset` above.
+      reset: () => mesh.replace(design),
+      notify: (text) => mesh.notify(text),
+      destroy: () => mesh.destroy(),
     };
   },
   makeScriptControls: (design) => {
@@ -546,10 +597,14 @@ function onFormValidity(valid: boolean): void {
 
 shapesTab.addEventListener("click", () => {
   if (lanes.kind === "shapes") return;
-  // There is no way back from a script: it is code, and nothing can work out
-  // which library shapes it was trying to be. So this throws the script away,
-  // and says so.
-  if (!window.confirm("Switch to shapes? The script will be lost — save it first if you want it.")) {
+  /*
+   * There is no way back from either of the other lanes: a script is code, and
+   * nothing can work out which library shapes it was trying to be; an imported
+   * mesh never was library shapes at all. So this throws the current design
+   * away, and says which one it is throwing away.
+   */
+  const leaving = lanes.kind === "mesh" ? "imported mesh" : "script";
+  if (!window.confirm(`Switch to shapes? The ${leaving} will be lost — save it first if you want it.`)) {
     return;
   }
   clearError();
@@ -562,6 +617,17 @@ scriptTab.addEventListener("click", () => {
   const current = lanes.controls?.current();
   if (!current || isScriptDesign(current)) {
     lanes.controls?.notify("Fix the highlighted field before switching to a script.");
+    return;
+  }
+  if (isMeshDesign(current)) {
+    // There is nothing to convert: a script describes how to build a part, and
+    // an imported mesh is a part with no description of how it was made.
+    if (!window.confirm("An imported mesh cannot be turned into a script. Start from the example script instead? The mesh will be discarded.")) {
+      return;
+    }
+    clearError();
+    noteEl.textContent = "";
+    showDesign(defaultScriptDesign());
     return;
   }
 
@@ -604,6 +670,42 @@ fileInput.addEventListener("change", async () => {
   fileInput.value = "";
   if (!file || !lanes.controls) return;
 
+  const name = file.name.toLowerCase();
+
+  /*
+   * A mesh file is read as bytes, not as text, and goes through the importer.
+   *
+   * Decided on the extension here only to choose *how to read the file*; what
+   * it actually is gets worked out from its first bytes, because the extension
+   * on a downloaded model is the least reliable thing about it (`importMesh`).
+   */
+  if (name.endsWith(".stl") || name.endsWith(".3mf")) {
+    noteEl.textContent = `Reading ${file.name}…`;
+    try {
+      const imported = await importMesh(file.name, await file.arrayBuffer());
+      clearError();
+      noteEl.textContent = `Imported ${file.name}`;
+      showDesign({
+        version: DESIGN_VERSION,
+        mesh: {
+          filename: file.name,
+          payload: encodeMesh(imported.mesh),
+          notes: describeRepair(imported.report),
+        },
+      });
+    } catch (error) {
+      noteEl.textContent = "";
+      /*
+       * A file that cannot be imported is a refusal, not a failure: the app
+       * understood it and will not take it, and the design on screen is
+       * untouched. Anything else really is a bug and keeps its stack.
+       */
+      if (isRefusal(error)) showNotice(`${file.name} was not imported. ${error.message}`);
+      else showError(`Could not import ${file.name}`, error);
+    }
+    return;
+  }
+
   let text: string;
   try {
     text = await file.text();
@@ -620,7 +722,7 @@ fileInput.addEventListener("change", async () => {
    * escaped, is not. Rather than keep each one twice, the app reads either:
    * a `.js` file becomes a script design, and anything else is parsed as JSON.
    */
-  const result = file.name.toLowerCase().endsWith(".js")
+  const result = name.endsWith(".js")
     ? validateDesign({ version: DESIGN_VERSION, script: { source: text, params: {} } }, shapeCatalog)
     : parseDesign(text, shapeCatalog);
 

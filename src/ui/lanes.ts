@@ -1,8 +1,8 @@
 /**
  * Which sidebar is on screen, and keeping it honest about what it shows.
  *
- * Two lanes share one slot: shapes assembled from the library, or a script
- * (D73). The page needs to put the right one up for whatever design arrives —
+ * Three lanes share one slot: shapes assembled from the library, a script
+ * (D73), or a mesh imported from a file (D93). The page needs to put the right one up for whatever design arrives —
  * from a file, from the autosave, from Claude, from New — and the rule is the
  * one AK stated after finding it broken: **the sidebar must never show a design
  * that is not the one in the viewport.**
@@ -20,10 +20,10 @@
  * two factories and the elements are parameters, so a test drives the whole
  * thing with stubs and no DOM library (the reasoning of D43).
  */
-import { isScriptDesign } from "../design";
-import type { Design, ItemDesign, ScriptDesign } from "../design";
+import { isMeshDesign, isScriptDesign } from "../design";
+import type { Design, ItemDesign, MeshDesign, ScriptDesign } from "../design";
 
-export type LaneKind = "shapes" | "script";
+export type LaneKind = "shapes" | "script" | "mesh";
 
 /** One parameter a running script asked the sidebar to show. */
 export interface DeclaredParamView {
@@ -77,6 +77,7 @@ export interface LaneOptions {
   host: LaneHost;
   makeItemControls(design: ItemDesign): LaneControls;
   makeScriptControls(design: ScriptDesign): LaneControls;
+  makeMeshControls(design: MeshDesign): LaneControls;
 }
 
 export interface LaneSwitcher {
@@ -98,10 +99,12 @@ export function createLaneSwitcher({
   host,
   makeItemControls,
   makeScriptControls,
+  makeMeshControls,
 }: LaneOptions): LaneSwitcher {
   let mounted: LaneControls | null = null;
 
-  const kindOf = (design: Design): LaneKind => (isScriptDesign(design) ? "script" : "shapes");
+  const kindOf = (design: Design): LaneKind =>
+    isScriptDesign(design) ? "script" : isMeshDesign(design) ? "mesh" : "shapes";
 
   function mount(design: Design): void {
     // Timers first: a pending debounce in the outgoing lane would otherwise
@@ -111,7 +114,9 @@ export function createLaneSwitcher({
 
     const made = isScriptDesign(design)
       ? makeScriptControls(design)
-      : makeItemControls(design as ItemDesign);
+      : isMeshDesign(design)
+        ? makeMeshControls(design)
+        : makeItemControls(design as ItemDesign);
 
     if (made.kind !== kindOf(design)) {
       // A factory that returns the wrong kind would reintroduce exactly the

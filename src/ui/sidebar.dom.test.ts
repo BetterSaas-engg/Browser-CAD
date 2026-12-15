@@ -23,8 +23,9 @@ import { createLaneSwitcher } from "./lanes";
 import type { LaneControls, LaneKind } from "./lanes";
 import { createDesignControls } from "./designControls";
 import { createScriptControls } from "./scriptControls";
+import { createMeshControls } from "./meshControls";
 import { DESIGN_VERSION, defaultDesign, newItem } from "../design";
-import type { Design, ItemDesign, ScriptDesign } from "../design";
+import type { Design, ItemDesign, MeshDesign, ScriptDesign } from "../design";
 import { catalog } from "../shapes/shapeLibrary";
 
 /*
@@ -84,6 +85,21 @@ function mountSidebar() {
         reset: () => items.reset(),
         notify: (text) => items.notify(text),
         destroy: () => items.destroy(),
+      };
+    },
+    makeMeshControls: (design): LaneControls => {
+      const mesh = createMeshControls(controlsEl, {
+        initialDesign: design,
+        onChange: () => undefined,
+        onReset: () => undefined,
+      });
+      return {
+        kind: "mesh",
+        current: () => mesh.current(),
+        replace: (next) => mesh.replace(next as MeshDesign),
+        reset: () => mesh.replace(design),
+        notify: (text) => mesh.notify(text),
+        destroy: () => mesh.destroy(),
       };
     },
     makeScriptControls: (design): LaneControls => {
@@ -280,6 +296,21 @@ describe("the self-check that asks the DOM instead of assuming", () => {
           destroy: () => undefined,
         };
       },
+      makeMeshControls: (design) => {
+        const mesh = createMeshControls(controlsEl, {
+          initialDesign: design,
+          onChange: () => undefined,
+          onReset: () => undefined,
+        });
+        return {
+          kind: "mesh" as const,
+          current: () => mesh.current(),
+          replace: (next: Design) => mesh.replace(next as MeshDesign),
+          reset: () => mesh.replace(design),
+          notify: () => undefined,
+          destroy: () => mesh.destroy(),
+        };
+      },
       makeScriptControls: (design) => {
         const script = createScriptControls(controlsEl, {
           initialDesign: design,
@@ -335,6 +366,14 @@ describe("the self-check that asks the DOM instead of assuming", () => {
       }),
       makeScriptControls: () => ({
         kind: "script",
+        current: () => null,
+        replace: () => undefined,
+        reset: () => undefined,
+        notify: () => undefined,
+        destroy: () => undefined,
+      }),
+      makeMeshControls: () => ({
+        kind: "mesh",
         current: () => null,
         replace: () => undefined,
         reset: () => undefined,

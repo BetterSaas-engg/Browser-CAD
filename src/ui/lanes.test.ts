@@ -76,6 +76,11 @@ function harness() {
       made.push(controls);
       return controls;
     },
+    makeMeshControls: (design) => {
+      const controls = stubControls("mesh", design);
+      made.push(controls);
+      return controls;
+    },
   });
 
   return { switcher, host, made };
@@ -191,6 +196,7 @@ describe("the guard against the bug coming back", () => {
       // Deliberately wrong: the script factory hands back shapes controls.
       makeItemControls: (design) => stubControls("shapes", design),
       makeScriptControls: (design) => stubControls("shapes", design),
+      makeMeshControls: (design) => stubControls("mesh", design),
     });
     expect(() => switcher.apply(scriptDesign())).toThrow(/calling themselves "shapes"/);
   });

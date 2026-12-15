@@ -65,17 +65,46 @@ export interface ScriptDesign {
 }
 
 /**
- * A design is one or the other, never both.
+ * A mesh brought in from a file, repaired and carried with the design.
  *
- * Expressed as a union rather than as one type with two optional fields so that
- * every place which reads a design has to say which kind it is dealing with —
- * the compiler finds them all, which is how this change was made without
- * guessing where `design.items` was assumed.
+ * Not a shape this app built, so there are no parameters to change and nothing
+ * to rebuild — an imported mesh is the part. It is kept *inside* the design
+ * rather than beside it so that Save, Open and the autosave all work on it
+ * without a special case, and so the sidebar can never be showing a design
+ * other than the one on screen (D82).
  */
-export type Design = ItemDesign | ScriptDesign;
+export interface DesignMesh {
+  /** The file it came from. Shown in the sidebar; nothing depends on it. */
+  filename: string;
+  /** The triangles, base64-encoded. See `meshio/payload.ts`. */
+  payload: string;
+  /** What the repair found, as sentences, so it survives a save and reload. */
+  notes: string[];
+}
+
+/** A design that is an imported mesh. */
+export interface MeshDesign {
+  version: number;
+  mesh: DesignMesh;
+}
+
+/**
+ * A design is exactly one of these, never two.
+ *
+ * Expressed as a union rather than as one type with optional fields so that
+ * every place which reads a design has to say which kind it is dealing with —
+ * the compiler finds them all, which is how the script lane was added without
+ * guessing where `design.items` was assumed, and how the mesh lane was added
+ * after it.
+ */
+export type Design = ItemDesign | ScriptDesign | MeshDesign;
 
 export function isScriptDesign(design: Design): design is ScriptDesign {
   return "script" in design && design.script !== undefined;
+}
+
+export function isMeshDesign(design: Design): design is MeshDesign {
+  return "mesh" in design && design.mesh !== undefined;
 }
 
 export function isItemDesign(design: Design): design is ItemDesign {
@@ -103,11 +132,12 @@ export function itemsOf(design: Design): DesignItem[] {
  * an older file wrong rather than merely incomplete. A file whose version this
  * app does not recognise is refused outright rather than guessed at — see D28.
  *
- * **2 since the script lane (D72).** A version-1 file is still read, and
- * upgraded on the way in: it means exactly what it always meant, so the upgrade
- * is only the number changing. That is the first use of the route D28 left open.
+ * **2 since the script lane (D72), 3 since imported meshes (D93).** Older files
+ * are still read and upgraded on the way in: nothing about an item or a script
+ * changed meaning between the versions, so the upgrade is only the number
+ * changing. That is the route D28 left open, used twice now.
  */
-export const DESIGN_VERSION = 2;
+export const DESIGN_VERSION = 3;
 
 /** The oldest format this app still opens. */
 export const OLDEST_READABLE_VERSION = 1;

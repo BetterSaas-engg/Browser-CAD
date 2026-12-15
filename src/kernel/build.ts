@@ -7,20 +7,23 @@ import { measureVolume } from "replicad";
 import type { Shape3D } from "replicad";
 import { shapeById } from "../shapes/shapeLibrary";
 import type { ParamValues } from "../shapes/shapeLibrary";
-import { isScriptDesign } from "../design";
-import type { Design, DesignItem, ItemDesign } from "../design";
+import { isMeshDesign, isScriptDesign } from "../design";
+import type { Design, DesignItem, ItemDesign, MeshDesign } from "../design";
 import type { PartMesh } from "../mesh";
 import type { SizeMm } from "../printer";
 import { footprintOfVertices } from "../footprint";
 import type { Footprint } from "../footprint";
 import { refuse } from "../refusal";
 import { runDesignScript } from "../script/run";
+import { decodeMesh } from "../meshio/payload";
+import { partMeshToManifold } from "../organic/meshing";
 import type { DeclaredParam } from "../script/api";
 import {
   bodyBounds,
   bodyDisplayMesh,
   bodyVolume,
   exactBody,
+  meshBody,
   meshStatus,
   seatBody,
 } from "../organic/body";
@@ -142,9 +145,39 @@ function placeItem(item: DesignItem, index: number): Shape3D {
  * re-seating, the soundness checks, the mesh, the STL — is the same for both.
  */
 export function buildDesignShape(design: Design): Body {
-  return isScriptDesign(design)
-    ? buildScriptShape(design.script.source, design.script.params).body
-    : buildItemsShape(design);
+  if (isScriptDesign(design)) return buildScriptShape(design.script.source, design.script.params).body;
+  if (isMeshDesign(design)) return buildImportedMesh(design);
+  return buildItemsShape(design);
+}
+
+/**
+ * Turn a carried mesh back into a body.
+ *
+ * There is no geometry to *build* here — the triangles are the part, and they
+ * were repaired when the file was opened. The work is handing them to Manifold,
+ * which is what makes the mesh a body the rest of the pipeline can measure,
+ * seat, show and export like any other.
+ *
+ * Manifold is strict about what it will accept, and that is the point: it is
+ * the last check that the repair actually produced something printable. A mesh
+ * with holes in it gets through `repairSoup` with the holes reported, and
+ * Manifold is where that stops being a warning.
+ */
+function buildImportedMesh(design: MeshDesign): Body {
+  const decoded = decodeMesh(design.mesh.payload);
+  if (!decoded.ok) {
+    refuse(`${design.mesh.filename} could not be read back. ${decoded.problem}`);
+  }
+
+  const body = meshBody(partMeshToManifold(decoded.mesh));
+  const problem = meshStatus(body);
+  if (problem) {
+    refuse(
+      `${design.mesh.filename} is not a printable surface: ${problem}. ` +
+        "The repair report in the sidebar says what is wrong with it.",
+    );
+  }
+  return seatBody(body);
 }
 
 /** What a script run produced, beyond the geometry. */
@@ -253,6 +286,10 @@ export function buildDesign(design: Design): PartData {
     // whatever it had to say. Only a script produces these.
     declared = run.declared;
     notes = run.notes;
+  } else if (isMeshDesign(design)) {
+    body = buildImportedMesh(design);
+    // The repair report, which is what an imported mesh has to say for itself.
+    notes = design.mesh.notes;
   } else {
     body = buildItemsShape(design);
   }

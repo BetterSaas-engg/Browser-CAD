@@ -142,6 +142,83 @@ test.describe("opening a design", () => {
   });
 });
 
+test.describe("importing a mesh", () => {
+  test("repairs a broken STL, shows it, and says what it did", async ({ page }) => {
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("broken-cube.stl"));
+
+    // The sidebar is the imported-mesh lane, and nothing else.
+    const summary = page.locator("#controls #mesh-summary");
+    await expect(summary).toBeVisible();
+    await expect(summary).toContainText("broken-cube.stl");
+    await expect(summary).toContainText("12 triangles");
+    await expect(page.locator("#controls #item-list")).toHaveCount(0);
+    await expect(page.locator("#controls #script-source")).toHaveCount(0);
+
+    // The tab says so too, and lights up only while it is the lane on screen.
+    await expect(page.locator("#lane-mesh")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#lane-mesh")).toBeEnabled();
+    await expect(page.locator("#lane-shapes")).toHaveAttribute("aria-pressed", "false");
+
+    // The repair report, rendered rather than shown with its asterisks (D87).
+    const notes = page.locator("#controls #mesh-notes");
+    await expect(notes).toContainText("Removed 2 triangles with no area");
+    await expect(notes).toContainText("inside out");
+    await expect(notes).not.toContainText("**");
+
+    // And it is a part: 20 mm cube, 8,000 mm³, on screen, exportable.
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+    await expect(page.locator("#export-stl")).toBeEnabled();
+    const shot = decodePng(await page.locator("#viewport canvas").screenshot());
+    expect(clayFraction(shot), "the imported mesh is not on screen").toBeGreaterThan(0.01);
+  });
+
+  test("exports an imported mesh as 3MF", async ({ page }) => {
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("broken-cube.stl"));
+    await expect(page.locator("#status")).toHaveText(/8,000 mm³/, { timeout: 60_000 });
+
+    await page.locator("#export-format").selectOption("3mf");
+    const downloading = page.waitForEvent("download");
+    await page.locator("#export-stl").click();
+    expect((await downloading).suggestedFilename()).toBe("design.3mf");
+  });
+
+  test("a mesh file that cannot be read leaves the design alone", async ({ page }) => {
+    await boot(page);
+    const before = await page.locator("#status").textContent();
+
+    await page.locator("#design-file").setInputFiles({
+      name: "rubble.stl",
+      mimeType: "model/stl",
+      buffer: Buffer.from("not an STL by any reading"),
+    });
+
+    const panel = page.locator("#error");
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute("data-kind", "notice");
+    await expect(panel).toContainText("rubble.stl was not imported");
+    // The design on screen is untouched, and the sidebar still matches it.
+    await expect(page.locator("#status")).toHaveText(before ?? "");
+    await expect(page.locator("#controls #item-list")).toBeVisible();
+    await expect(page.locator("#lane-mesh")).toBeDisabled();
+  });
+
+  test("starting a new design leaves the mesh lane", async ({ page }) => {
+    await boot(page);
+    await page.locator("#design-file").setInputFiles(sample("broken-cube.stl"));
+    await expect(page.locator("#controls #mesh-summary")).toBeVisible();
+
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#mesh-new").click();
+
+    await expect(page.locator("#controls #item-list")).toBeVisible();
+    await expect(page.locator("#controls #mesh-summary")).toHaveCount(0);
+    await expect(page.locator("#lane-shapes")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#lane-mesh")).toBeDisabled();
+  });
+});
+
 test.describe("refusing a design", () => {
   test("says a design cannot be built without calling it a crash", async ({ page }) => {
     await boot(page);

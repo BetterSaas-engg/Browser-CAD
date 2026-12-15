@@ -458,8 +458,8 @@ describe("designs that are scripts", () => {
   });
 
   const BAD_SCRIPTS: [string, unknown, RegExp][] = [
-    ["both items and a script", { version: DESIGN_VERSION, items: [], script: { source: "x" } }, /either "items" or a "script", not both/i],
-    ["neither", { version: DESIGN_VERSION }, /needs either "items" or a "script"/i],
+    ["both items and a script", { version: DESIGN_VERSION, items: [], script: { source: "x" } }, /this one has items and script/i],
+    ["neither", { version: DESIGN_VERSION }, /needs either "items", a "script" or a "mesh"/i],
     ["a script that is not an object", { version: DESIGN_VERSION, script: "return box(1,1,1);" }, /must be an object/i],
     ["no source", { version: DESIGN_VERSION, script: {} }, /must be a string/i],
     ["an empty source", { version: DESIGN_VERSION, script: { source: "   " } }, /script is empty/i],

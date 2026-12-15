@@ -338,6 +338,35 @@
         display: none;
       }
 
+      /* ---- the imported-mesh lane ---------------------------------------- */
+      .mesh-summary {
+        margin: 0 0 0.5rem;
+        font-size: 0.75rem;
+        color: #c8ced5;
+        /* Long file names wrap rather than widening the sidebar. */
+        overflow-wrap: anywhere;
+      }
+      /* The repair report. Amber like every other piece of advice in the app:
+         it is never an error, even when it says the mesh has holes — the file
+         is what it is, and the app is reporting rather than complaining. */
+      #mesh-notes {
+        font-size: 0.7rem;
+        line-height: 1.35;
+        color: #e8b06a;
+      }
+      #mesh-notes p {
+        margin: 0 0 0.35rem;
+      }
+      #mesh-notes p:last-child {
+        margin-bottom: 0;
+      }
+      #mesh-notes strong {
+        color: #f0c68a;
+      }
+      #mesh-new {
+        margin-top: 0.6rem;
+      }
+
       /* ---- the script lane ---------------------------------------------- */
       #script-source {
         font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
@@ -706,11 +735,22 @@
       <h1>browser-cad</h1>
       <p id="status">Starting…</p>
       <button id="design-new" type="button" title="Start a fresh design">New</button>
-      <button id="design-open" type="button" title="Load a design (.json) or a script (.js)">Open</button>
+      <button
+        id="design-open"
+        type="button"
+        title="Load a design (.json), a script (.js), or a mesh to repair (.stl, .3mf)"
+      >
+        Open
+      </button>
       <button id="design-save" type="button" title="Download the design as design.json">Save</button>
       <!-- The real control is the Open button; this is only the mechanism. -->
       <!-- A .js file is read as a script; anything else as a design document. -->
-      <input id="design-file" type="file" accept=".json,.js,application/json,text/javascript" hidden />
+      <input
+        id="design-file"
+        type="file"
+        accept=".json,.js,.stl,.3mf,application/json,text/javascript,model/stl,model/3mf"
+        hidden
+      />
       <button id="fit-view" type="button" title="Re-frame the part">Fit view</button>
       <!-- What to write out. STL to print anywhere, 3MF to print with the
            units written down, STEP to open the part in other CAD. -->
@@ -758,6 +798,12 @@
         <div id="lane-tabs" role="group" aria-label="How to build this design">
           <button id="lane-shapes" type="button" aria-pressed="true">Shapes</button>
           <button id="lane-script" type="button" aria-pressed="false">Script</button>
+          <!-- An indicator rather than a control: there is no way to *switch
+               to* an imported mesh, only to open one. Disabled until there is
+               one, and it lights up like the other two when there is, so the
+               tabs always say which lane is on screen. -->
+          <button id="lane-mesh" type="button" aria-pressed="false" disabled
+            title="Shown when a mesh has been imported. Use Open to import one.">Imported</button>
         </div>
         <div id="controls"></div>
       </div>

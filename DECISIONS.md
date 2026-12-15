@@ -999,3 +999,33 @@ The critiques were specific and correct. The cat: *"the head is too small for th
 The worker reported refusals without saying which step they came from, so the page treated every one as "this design cannot be built" — status line to "Not built", Export disabled. Offer a blended part as STEP and the app looked broken, with the obvious next move (pick 3MF, press Export again) unavailable.
 
 The error message now carries `during: "build" | "export"`, and the two mean different things. A refusal while building means there is no part. A refusal while exporting means the part is fine and *this format* cannot carry it: the volume stays in the status line, nothing is marked unbuildable, and the button comes back. Caught by a browser test, because both unit suites were perfectly happy.
+
+## D93 — Importing and repairing a mesh (2026-12-15)
+
+Open now takes `.stl` and `.3mf` as well as `.json` and `.js`. The file is read, repaired, reported on, shown, and exportable — which means a broken STL off the internet can be mended and written back out as a clean 3MF.
+
+**What the repair does, in this order, and why the order is not arbitrary:**
+
+1. **Weld** coincident corners. Mandatory first, because an STL has no shared vertices at all — a cube arrives as 36 independent points with 8 distinct positions among them — and adjacency, degeneracy and duplication are all questions about shared corners. Tolerance is one part in a million of the bounding-box diagonal (0.0003 mm on a 300 mm shoe), because the error being corrected is float32 rounding and that scales with magnitude.
+2. **Drop zero-area triangles** before orienting: a sliver has no direction to be consistent with, and leaving it in lets the surface walk cross between parts that merely touch along a line.
+3. **Drop repeated faces** next: a duplicate puts three triangles on an edge and makes the mesh non-manifold where it is actually fine. A face repeated the other way round counts as the same face, because it is.
+4. **Orient**, by walking the surface and turning any neighbour that traverses a shared edge the same way round. Then check the enclosed volume's sign and turn the whole thing if it is negative — the classic inside-out import, where the winding is perfectly consistent and every normal points inwards, so only the sign can detect it.
+5. **Count the holes and the branching** last, on the final triangles, so the numbers describe what the user is actually getting.
+
+**Welding uses eight grid lookups, not twenty-seven.** A corner in the upper half of its cell can only have a partner in its own cell or the next one up, so the direction to search is determined by where the corner sits within its cell. That is exact for anything within half a cell, and a third of the work.
+
+**What it does not do: fill holes.** The report says how many edges have only one triangle on them, and Manifold then refuses the mesh — so a holed import is a refusal naming the report, not a part on screen that looks fine and slices into nonsense. Filling holes properly means deciding what shape the missing surface was, which is a different feature.
+
+**An imported mesh is a third kind of design**, beside items and a script, and the geometry travels inside it. That is what makes Save, Open and the autosave work on it with no special case — and, more importantly, what keeps the sidebar honest: an imported mesh shown beside the item list would be exactly the disagreement D82 exists to prevent, so it has a lane of its own. The lane is read-only, because an imported mesh has no parameters: it *is* the part.
+
+- **The payload is base64, uncompressed.** `CompressionStream` is asynchronous, and using it would make `buildDesignShape` — synchronous, called from the worker, the exporter and a dozen tests — asynchronous all the way down. The cost is that a large import makes a large design file and a very large one will not fit in `localStorage`; autosave already reports that and points at Save (D30).
+- **Every field of a payload is checked against the buffer's actual length before it is used.** A design file is text, and text gets truncated and pasted badly; a count that disagreed with its data would otherwise read whatever came next in memory and hand back a plausible mesh.
+- **Design version 3.** Older files still read and upgrade on the way in, which is the route D28 left open, used twice now.
+
+**The format is worked out from the first bytes, not the extension**, because the extension on a downloaded model is the least reliable thing about it. Likewise, "does it start with the word solid" is *not* how a binary STL is detected — plenty of binary writers put that word in the 80-byte header nobody reads. The reliable test is arithmetic: length must equal 84 + 50 × the count in the header.
+
+**3MF's declared unit is honoured**, which is the one thing that makes the format worth preferring to STL. A micron file read as millimetres comes out a thousand times too big, and the only clue would be a part that fits no bed ever made.
+
+**`samples/broken-cube.stl` ships as a demonstration**: a 20 mm cube wound inside out, with a duplicated face, two zero-area triangles and one face turned against its neighbours. A test pins both halves — that the faults are still in the file, and that what comes out is still a 20 mm cube — because a sample that quietly became clean would be a worse demonstration than none.
+
+**The limit is 500,000 triangles**, refused with the numbers. Every triangle costs memory three times over: in the repaired mesh, in the Manifold built from it, and in the buffers the viewport uploads.
