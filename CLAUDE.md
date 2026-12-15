@@ -44,6 +44,8 @@ AK is technical but not a seasoned software developer, and this is his first Jav
 ## Environment
 - Windows 11, old Windows PowerShell: it rejects `&&`. Give commands one per line.
 - Node v24. Use npm.
+- **Never run a recursive delete outside the repo or the OS temp folder.** Not `Remove-Item -Recurse`, not `rm -rf`, not `git worktree remove --force`. If a path is not under `C:\projects\Browser-CAD` or `%TEMP%`, do not recursively delete it at all.
+- **Before any recursive delete, check the path for junctions and symlinks, and refuse if one is found.** `Get-ChildItem -Recurse -Force -Attributes ReparsePoint` lists them. A recursive delete follows a junction and destroys what is on the other side: that is how `node_modules/.bin` was wiped while removing a throwaway worktree whose `node_modules` was a junction to the real one. Remove the link first (`(Get-Item link).Delete()`), confirm the target is intact, and only then delete the directory.
 - **The dev server on port 5173 is AK's.** If you start one, stop it the moment you are done, and confirm the port is free afterwards — `netstat -ano | grep ":5173"` should come back empty. Killing the `npm run dev` wrapper is *not* enough: it orphans the `vite.js` child, which keeps the port and outlives the session. Kill the listening PID itself and check.
 - Windows Application Control is enforced on this laptop and can block compiled native binaries. If an install or tool fails with a DLL/load error, stop and report it rather than working around it silently.
 

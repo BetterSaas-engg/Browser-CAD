@@ -957,3 +957,11 @@ Three characters, each asked for twice — once on the M4 commit and once after 
 | review verdict | — | cat **revised**, rabbit **looks right**, owl **revised** |
 
 The critiques were specific and correct. The cat: *"the head is too small for the body, the ears are thin spikes, and the tail is a spindly stick."* The owl: *"the head has no readable face: the eye sockets and beak are too shallow and blended away, so the front looks like a smooth egg."* Both were true of the renders, and both revisions fixed what they named.
+
+## D89 — Recursive deletes are bounded, and never cross a link (2026-12-15)
+
+- **What happened:** cleaning up a throwaway git worktree whose `node_modules` was a junction to the real one, `Remove-Item -Recurse -Force` followed the junction and deleted `node_modules/.bin` out of the actual repository. `npm install` put it back and nothing outside `node_modules` was touched, so the cost was a minute — but the same command against a junction pointing somewhere that mattered would not have been recoverable.
+- **The rule, in CLAUDE.md:** no recursive delete outside the repository or the OS temp folder, and before any recursive delete, check the path for reparse points and refuse if one is found.
+- **Why a rule and not more care.** The command was not reckless on its face: removing a temporary worktree is ordinary tidying, and the junction had been created deliberately minutes earlier to avoid a second 300 MB install. The failure is that `-Recurse` has no way to say "do not cross a link" — so the check has to happen before the command, every time, rather than being remembered at the moment it matters.
+- **The safe order**, when a junction is in the way: remove the link itself with `(Get-Item link).Delete()`, confirm the target still exists, and only then delete the directory. `Get-ChildItem -Recurse -Force -Attributes ReparsePoint` is what finds them.
+- **Related, and deliberately separate:** D-level rules about *stopping* things (the dev server, in CLAUDE.md) are about leaving the machine as it was found. This one is about not destroying what was never ours to touch — a different failure with the same root, which is a command whose blast radius is larger than the intent behind it.
