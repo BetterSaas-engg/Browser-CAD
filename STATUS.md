@@ -3,7 +3,7 @@
 The single source of truth for where browser-cad stands. Updated at the end of
 every milestone.
 
-**Last updated:** 2026-12-14, end of M4.
+**Last updated:** 2026-12-15, M4 plus the character follow-up AK asked for.
 
 ---
 
@@ -38,6 +38,12 @@ You can, start to finish, on your own machine:
   (`npm run dev` only — the API key lives in the dev server). It is tried in the
   kernel before it is applied, and if it does not build, the reason goes back for
   one retry. Your current design is never replaced by something broken.
+- **Claude then looks at what it made.** Three views are rendered and sent back
+  with your description for one round of "does this read as what was asked?".
+  It either approves it or sends a correction, and every failure path keeps the
+  script that is known to build (D88). The AI bar shows what the generation
+  cost, counted from the API's own token figures — about 6–10¢ with the round,
+  against 1.6¢ without.
 - **Parameters.** A script's `param("width", 40, { min: 10, max: 200 })` becomes
   a box in the sidebar, so a generated design is adjustable without reading the
   code.
@@ -164,7 +170,7 @@ See D77.
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (800 tests, 25 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (842 tests, 27 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed
@@ -179,11 +185,18 @@ See D77.
   duck — went through the real API and both real kernels and all built first
   time, the cat and duck reaching for `blob` and the pebble sensibly staying
   exact.
+  Three characters — a cat, a rabbit and an owl — were generated against the M4
+  commit and again after this work, through the real API and both real kernels:
+  parameters went from 1–2 to 6–7, tapered parts from none to 1–5 cones each,
+  and the review round revised the cat and the owl while leaving the rabbit
+  alone. The renders it judged are real PNGs, checked by a test.
 - **Assumed:** the behaviour of the browser UI itself. AK confirmed the script
   lane, a fillet, a shell, the refusal message, the bed warning and the shoe
   sample by hand — and found two bugs there that no test had caught, which is
-  why the lane switching is now a tested module of its own (D82). **Nobody has
-  yet seen a blended mesh part drawn in the viewport**: the mesh, its normals
+  why the lane switching is now a tested module of its own (D82). **Nobody has yet seen a blended mesh
+  part drawn in the viewport, nor the three.js snapshot path** — the Node
+  rasteriser is what the comparison above used, and `ui/snapshot.ts` is its
+  browser counterpart, exercised only by the same code paths**: the mesh, its normals
   and its empty edge buffer are all exercised by tests, but three.js has not
   been asked to draw one in a browser. The parameter boxes, the help panel and
   Generate writing a script into the page are also still unwatched.

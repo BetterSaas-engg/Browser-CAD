@@ -39,3 +39,4 @@ dist-bundle-check
 # project allowlist and is committed; this one records one-off approvals
 # with local paths in them.
 .claude/settings.local.json
+.compare-views/

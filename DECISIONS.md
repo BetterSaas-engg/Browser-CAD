@@ -919,3 +919,41 @@ Related, and worth knowing: the **maximum** edge in that mesh is 10 mm, across a
 **"Stands without support under the body."** A quadruped has a belly, and a belly is an overhang. This cannot be met by any dog-shaped dog, and asking for it would have produced a lizard. The clause is now that the figure *stands* — four flat pads on the bed, measured by counting contact patches — and that it says out loud that the belly will want supports. The sample does both.
 
 Neither correction loosens what B2 was for. The first makes it measure the thing it meant; the second stops it asking for something no animal can do.
+
+## D87 — The model's note is rendered, as elements and never as markup (2026-12-15)
+
+- **What AK saw:** `**Height:** 90 mm` in the assumptions panel, asterisks and all. The note was being put on screen with `textContent`, which is safe and wrong.
+- **What:** `src/ui/richText.ts` renders four constructs — bold, inline code, bullet lists and paragraphs — because those are the four a model writes. Anything else is left exactly as written: a stray `#` reads as a `#` rather than silently vanishing, which is the honest outcome for a renderer this small.
+- **Never `innerHTML`.** Every node is made with `createElement` and filled with `textContent`. The note is the one place a model's prose reaches the DOM, and the alternative would make it the one place a model's prose becomes markup. D65 made the same call about the raw-reply panel, and a test here pins it: a note containing `<script>` must come out as six words on screen.
+- **Unbalanced markers fall through as text.** A `**` with no partner leaves the line alone, because half-rendering a line is worse than not rendering it — a `<strong>` that swallows the rest of a note is harder to read than an asterisk.
+
+## D88 — Claude is shown what it built (2026-12-15)
+
+**The gap:** a generated cat built, measured sound, passed every check, and read as a blob. Nothing in the loop could have known. `tryScript` asks "does this run"; the soundness checks ask "is this a valid solid"; the benchmarks ask about a part nobody generated. **No part of the app had ever looked at the thing.**
+
+**What:** after a generated script builds, the page renders three views of it — front, side, three-quarter, in plain grey clay — and sends them back with the original description for one round of *does this read as what was asked for?* The answer is either the sentinel `LOOKS RIGHT` or a one-sentence critique and a corrected script.
+
+**Four decisions inside it worth keeping:**
+
+- **A verdict first, a correction second.** A model asked "fix this" will always find something to fix, and a part that was right after the first look would come back altered for the sake of it. So the prompt asks for a judgement and makes the correction conditional on it. The rabbit in the comparison below came back `LOOKS RIGHT` and was left alone, which is the behaviour that makes the round safe to run every time.
+- **One round, never two.** Same reason, at a larger scale: a second pass is a model talking itself into changes. A test asserts the third call never happens.
+- **Every failure path keeps the original.** No renderer, nothing rendered, the request fails, a critique with no script, a revision that does not build — all of them leave the script that is *known* to build. A revision is tried in the kernel before it is accepted, exactly as the first attempt is (D75).
+- **Three views, not one.** One silhouette cannot tell a cat from a pebble. Plain grey with a single key light and no grid, no axes and no colour, because anything else in the frame is something for the model to comment on instead of the shape.
+
+**Rendered in the page**, with three.js and the WebGL context that are already there (`ui/snapshot.ts`). The worker would have needed its own renderer for nothing. For tests — and for measuring a prompt change without a browser — `ai/rasterise.node.ts` is a software rasteriser with a small PNG encoder on Node's zlib, which is what made the before-and-after below measurable at all.
+
+**What it costs.** The endpoint now returns the API's own `usage`, so the figure in the AI bar is counted rather than estimated — D63's cost entry was arithmetic on character counts and said in the entry that it was a guess. Measured over three characters: **6.5¢ to 9.7¢ per generation with the round, against about 1.6¢ without.** Most of it is output: a review that rewrites the script costs 5,500–6,000 output tokens at $10 per million. Four to six times the price for the generation that produces something recognisable, which AK agreed was the right trade before it was built.
+
+### What the round actually caught
+
+Three characters, each asked for twice — once on the M4 commit and once after this work:
+
+| | before | after |
+|---|---|---|
+| cat | 1 parameter (`blend`) | 6: height, headSize, earSize, limbThickness, tailLength, blendRadius |
+| rabbit | 2 parameters | 7 |
+| owl | 1 parameter | 6 |
+| tapered parts | none available | cat 5 cones + 8 ellipsoids; rabbit 1 + 7; owl 3 + 9 |
+| review verdict | — | cat **revised**, rabbit **looks right**, owl **revised** |
+
+The critiques were specific and correct. The cat: *"the head is too small for the body, the ears are thin spikes, and the tail is a spindly stick."* The owl: *"the head has no readable face: the eye sockets and beak are too shallow and blended away, so the front looks like a smooth egg."* Both were true of the renders, and both revisions fixed what they named.
