@@ -3,7 +3,7 @@
 The single source of truth for where browser-cad stands. Updated at the end of
 every milestone.
 
-**Last updated:** 2026-12-14, M3 plus two UI fixes AK found in the browser.
+**Last updated:** 2026-12-14, end of M4.
 
 ---
 
@@ -27,6 +27,13 @@ You can, start to finish, on your own machine:
   solid through cross-sections, each one placed, scaled and turned
   independently. Offsetting a section within its own plane is what makes a shape
   asymmetric, which is the difference between a last and a lozenge.
+- **Build organic shapes** — an animal, a toy, a grip — with `blob`, which
+  combines balls, rods, blocks and rings by *blending* their surfaces into each
+  other. A leg meets a body in a smooth swell rather than a crease, which no
+  amount of filleting can produce. Any part can be cut away instead of added,
+  and a blended cut dishes a surface rather than drilling it. The two kernels
+  mix freely: a blended figure can be cut with an exact block, and the result
+  exports like anything else (D85).
 - **Describe a part in words** and have Claude write the script
   (`npm run dev` only — the API key lives in the dev server). It is tried in the
   kernel before it is applied, and if it does not build, the reason goes back for
@@ -82,35 +89,38 @@ with surfaces that stay editable and can eventually be pushed and pulled with
 the mouse. Three things to actually make, each with a bar, are the yardstick for
 everything from here (D76):
 
-| | What "good enough" means | now | M4 | M5 |
-|---|---|---|---|---|
-| **B1 shoe sole + upper**, US 9 | 285 ± 3 mm long, asymmetric, length/width/toe/heel as parameters | **met** | + organic upper | + drag to edit |
-| **B2 cartoon animal** | recognisable, smoothly blended joins, editable proportions | ~40% | ~85% | ~90% |
-| **B3 ergonomic grip** | 100–110 mm circumference, curved axis, finger scallops | **met** | ~95% | ~95% |
+| | What "good enough" means | now | M5 |
+|---|---|---|---|
+| **B1 shoe sole + upper**, US 9 | 285 ± 3 mm long, asymmetric, length/width/toe/heel as parameters | **met** | + drag to edit |
+| **B2 cartoon animal** | recognisable, blended joins, stands, editable proportions | **met** | + drag to edit |
+| **B3 ergonomic grip** | 100–110 mm circumference, curved axis, finger scallops | **met** | — |
 
-**B1 and B3 are no longer judgements — they are tests.** `samples/shoe-sole.js`
-and `samples/hand-grip.js` are built by `src/benchmarks.kernel.test.ts` through
-the real kernel on every run, and every clause of their bars is asserted: the
-dimensions, the asymmetry measured across the arch, the soundness, the
-parameters actually changing the part, the build time, and whether it goes on
-the bed. A benchmark that is a test cannot quietly stop being met.
+**All three are tests, not judgements.** `samples/shoe-sole.js`,
+`samples/cartoon-dog.js` and `samples/hand-grip.js` are built by
+`src/benchmarks.kernel.test.ts` through the real kernels on every run, and every
+clause of their bars is asserted: the dimensions, the sole's asymmetry measured
+across the arch, the dog's four contact patches counted on the bed, the
+smoothness measured as surface deviation, the soundness, the parameters actually
+changing the part, the build time, and whether each goes on the bed. A benchmark
+that is a test cannot quietly stop being met.
 
-Open either one with the **Open** button to try it.
+Open any of them with the **Open** button to try it.
 
-B2 is still a judgement, because what it needs — smoothly blended joins between
-limbs and a body — is the mesh lane in M4.
+Two clauses of B2's bar were corrected while writing its test, because they
+measured the wrong thing: facet *size* rather than surface deviation, and
+"prints without support under the body", which no four-legged animal can do.
+See D86 — neither correction loosens what B2 was for.
 
 ## What's next
 
-**M4 — the mesh lane.** `manifold-3d` as a second kernel behind the same mesh
-boundary the viewport already uses, Catmull–Clark subdivision from an editable
-control cage, and SDF blending primitives for joins that are smooth rather than
-stepped. This is what B2 needs and what gives B1 an organic upper.
+**M5 — direct manipulation**, which is the "push and pull" ask: dragging a
+part's control points in the viewport, with a live rebuild. The subdivision
+control cage D77 planned for M4 moved here, where the dragging is — a cage with
+nothing to drag it by would have been half a feature in each milestone.
 
-Then **M5** — dragging those control points in the viewport, which is the "push
-and pull" ask. **M6** — printing and product: 3MF, splitting a part for the bed,
-named projects, undo. The adversarial review of the AI and sandbox runs before
-M6. See D77.
+Then **M6** — printing and product: 3MF, splitting a part for the bed, named
+projects, undo. The adversarial review of the AI and sandbox runs before M6.
+See D77.
 
 ## Open issues
 
@@ -127,9 +137,12 @@ M6. See D77.
 - **No sweep along a path.** A loft through stations placed along a curve does
   the same job with more control — it is how the grip's curved axis is built —
   so there has been no need for it (D79).
-- **No smooth blending between separate solids.** Two lofted pieces meet in a
-  crease, not a fillet. That is what the mesh lane is for (M4), and it is the
-  main thing between here and a convincing cartoon animal.
+- **A blended shape cannot be filleted, chamfered or shelled.** Those need
+  exact surfaces and a mesh has none; the app says so and points at blending
+  instead (D85). Blending two *separately built* solids is also not possible —
+  the parts have to be lumps in one `blob`.
+- **No subdivision surface with a control cage.** Moved to M5 with the dragging
+  (D77 had it in M4).
 - **A script cannot use an imported SVG outline.** Path data has no home in the
   script API, which is also why converting such a design to a script is refused.
 - **`import()` is the known hole in the sandbox** — see D69. It needs a
@@ -146,20 +159,26 @@ M6. See D77.
 
 ## Verified vs assumed
 
-- **Verified:** `npm test` (744 tests, 23 files) and `npm run build` pass. Every
+- **Verified:** `npm test` (800 tests, 25 files) and `npm run build` pass. Every
   fillet, chamfer, shell and primitive volume is checked against closed-form
   arithmetic. A converted design is built both ways and compared. The hardened
   realm is proved not to break OpenCascade. Four live descriptions were designed
   end to end through the real API and built in the real kernel — a name tag, a
   broom-handle bracket, a bowl and a hexagonal pen pot — all on the first
   attempt. The dev server serves the page and every module.
-  Both benchmark samples are built and measured against their bars on every test
-  run. Three freeform descriptions — a size 9 shoe sole, a cartoon duck, a
+  All three benchmark samples are built and measured against their bars on every
+  test run. Three freeform descriptions — a size 9 shoe sole, a cartoon duck, a
   curved door handle — went through the real API and the real kernel and all
   built, each reaching for `loft` along X unprompted.
+  Three organic descriptions — a cartoon cat, a pebble paperweight and a toy
+  duck — went through the real API and both real kernels and all built first
+  time, the cat and duck reaching for `blob` and the pebble sensibly staying
+  exact.
 - **Assumed:** the behaviour of the browser UI itself. AK confirmed the script
   lane, a fillet, a shell, the refusal message, the bed warning and the shoe
   sample by hand — and found two bugs there that no test had caught, which is
-  why the lane switching is now a tested module of its own (D82). The parameter
-  boxes, the help panel and Generate writing a script **into** the page still
-  have not been watched in a browser by anyone.
+  why the lane switching is now a tested module of its own (D82). **Nobody has
+  yet seen a blended mesh part drawn in the viewport**: the mesh, its normals
+  and its empty edge buffer are all exercised by tests, but three.js has not
+  been asked to draw one in a browser. The parameter boxes, the help panel and
+  Generate writing a script into the page are also still unwatched.

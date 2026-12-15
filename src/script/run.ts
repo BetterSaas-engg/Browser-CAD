@@ -12,14 +12,15 @@
  * number where one can be worked out, because an error in code without a line
  * number is a worse message than no error at all.
  */
-import type { Shape3D } from "replicad";
 import { refuse } from "../refusal";
-import { Solid, createScriptApi, isSolid, scriptApiNames, shapeOf } from "./api";
+import { Solid, bodyOf, createScriptApi, isSolid, scriptApiNames } from "./api";
+import type { Body } from "../organic/body";
 import type { DeclaredParam, ScriptContext } from "./api";
 import { SHADOWED, checkSource, compileScript } from "./sandbox";
 
 export interface ScriptResult {
-  shape: Shape3D;
+  /** What was built, exact or mesh — the script does not say which (D85). */
+  body: Body;
   /** Parameters the script declared, in the order it declared them. */
   declared: DeclaredParam[];
   /** Anything the script said with `note()`. */
@@ -101,7 +102,7 @@ export function runDesignScript(source: string, values: Record<string, number> =
     );
   }
 
-  return { shape: shapeOf(returned), declared: context.declared, notes: context.notes };
+  return { body: bodyOf(returned), declared: context.declared, notes: context.notes };
 }
 
 /** What a script returned, in words, so the message can name it. */

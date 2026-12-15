@@ -5,6 +5,7 @@ import { buildDesignShape } from "./build";
 import { DESIGN_VERSION, newItem } from "../design";
 import type { Design, DesignItem } from "../design";
 import { shapeById } from "../shapes/shapeLibrary";
+import { bodyBounds, bodyVolume } from "../organic/body";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -17,9 +18,12 @@ const at = (item: DesignItem, x: number, y: number, z: number): DesignItem => ({
   position: { x, y, z },
 });
 
-const volumeOf = (d: Design) => measureVolume(buildDesignShape(d));
+const volumeOf = (d: Design) => bodyVolume(buildDesignShape(d));
 
-const boundsOf = (d: Design) => buildDesignShape(d).boundingBox.bounds;
+const boundsOf = (d: Design): [number[], number[]] => {
+  const { min, max } = bodyBounds(buildDesignShape(d));
+  return [min, max];
+};
 
 const box = (width: number, depth: number, height: number, operation: "add" | "cut" = "add") =>
   newItem("box", { width, depth, height }, operation);

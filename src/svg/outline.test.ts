@@ -12,6 +12,7 @@ import type { ParamValues } from "../shapes/shapeLibrary";
 import { buildDesignShape } from "../kernel/build";
 import { DESIGN_VERSION, newItem } from "../design";
 import type { Design, DesignItem } from "../design";
+import { bodyBounds, bodyVolume } from "../organic/body";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -492,7 +493,7 @@ describe("raised and engraved on a plate", () => {
   });
 
   it("adds volume when the outline stands on the face", () => {
-    const raised = measureVolume(buildDesignShape(design(plate, placed("add", PLATE.height))));
+    const raised = bodyVolume(buildDesignShape(design(plate, placed("add", PLATE.height))));
     const alone = measureVolume(OUTLINE.build(motif));
     expect(raised).toBeGreaterThan(plateVolume);
     // Meeting on a plane, so the fused volume is the sum.
@@ -501,7 +502,7 @@ describe("raised and engraved on a plate", () => {
 
   it("removes volume when the outline is cut into the face", () => {
     // Sunk 1 mm in, the other 0.5 mm poking out, so no faces are coplanar.
-    const engraved = measureVolume(buildDesignShape(design(plate, placed("cut", PLATE.height - 1))));
+    const engraved = bodyVolume(buildDesignShape(design(plate, placed("cut", PLATE.height - 1))));
     const alone = measureVolume(OUTLINE.build(motif));
     expect(engraved).toBeLessThan(plateVolume);
     // A prism, so what went is the fraction of its height that was inside.
@@ -509,9 +510,9 @@ describe("raised and engraved on a plate", () => {
   });
 
   it("leaves the plate's outline alone when engraving", () => {
-    const [min, max] = buildDesignShape(
-      design(plate, placed("cut", PLATE.height - 1)),
-    ).boundingBox.bounds;
+    const { min, max } = bodyBounds(
+      buildDesignShape(design(plate, placed("cut", PLATE.height - 1))),
+    );
     expect(max[0] - min[0]).toBeCloseTo(PLATE.width, 5);
     expect(max[1] - min[1]).toBeCloseTo(PLATE.depth, 5);
     expect(max[2] - min[2]).toBeCloseTo(PLATE.height, 5);

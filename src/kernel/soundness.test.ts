@@ -8,6 +8,8 @@ import { findMeshProblem, findShapeProblem } from "./soundness";
 import { importSvgOutline } from "../svg/importSvg";
 import { DESIGN_VERSION, newItem } from "../design";
 import type { Design, DesignItem } from "../design";
+import { bodyVolume } from "../organic/body";
+import { exactOf } from "../organic/exactOf";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -56,7 +58,7 @@ describe("the repro from the browser", () => {
     at(newItem("text", { text: "MOMMY", letterHeight: 6, depth: 1, font }, "cut"), 9, 0, 19);
 
   it.each(["sans", "rounded"])("builds a sound solid in %s", (font) => {
-    const built = buildDesignShape(design(box, mommy(font)));
+    const built = exactOf(buildDesignShape(design(box, mommy(font))));
     expect(findShapeProblem(built)).toBeNull();
     expect(findMeshProblem(toPartMesh(built))).toBeNull();
   });
@@ -70,8 +72,8 @@ describe("the repro from the browser", () => {
   });
 
   it("engraves the same whichever font, to within the shapes of the letters", () => {
-    const sans = measureVolume(buildDesignShape(design(box, mommy("sans"))));
-    const rounded = measureVolume(buildDesignShape(design(box, mommy("rounded"))));
+    const sans = bodyVolume(buildDesignShape(design(box, mommy("sans"))));
+    const rounded = bodyVolume(buildDesignShape(design(box, mommy("rounded"))));
     // Both removed material, and the heavier face removed more of it.
     expect(sans).toBeLessThan(80 * 30 * 20);
     expect(rounded).toBeLessThan(sans);

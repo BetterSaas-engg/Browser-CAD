@@ -13,7 +13,7 @@
  * the real validator (D66); this puts the script through the real kernel.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { measureVolume, setOC } from "replicad";
+import { setOC } from "replicad";
 import initOpenCascade from "replicad-opencascadejs";
 import { loadBundledFontsFromDisk } from "../shapes/bundledFonts.node";
 import { buildScriptShape } from "../kernel/build";
@@ -21,6 +21,8 @@ import { findMeshProblem, findShapeProblem } from "../kernel/soundness";
 import { toPartMesh } from "../kernel/build";
 import { bedAdvice } from "../printer";
 import { EXAMPLE_SCRIPT } from "./instructions";
+import { bodyBounds, bodyVolume } from "../organic/body";
+import { exactOf } from "../organic/exactOf";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -29,14 +31,14 @@ beforeAll(async () => {
 
 describe("the worked example", () => {
   it("builds a sound solid, through the path the app uses", () => {
-    const { shape } = buildScriptShape(EXAMPLE_SCRIPT, {});
-    expect(findShapeProblem(shape)).toBeNull();
-    expect(findMeshProblem(toPartMesh(shape))).toBeNull();
+    const { body } = buildScriptShape(EXAMPLE_SCRIPT, {});
+    expect(findShapeProblem(exactOf(body))).toBeNull();
+    expect(findMeshProblem(toPartMesh(exactOf(body)))).toBeNull();
   });
 
   it("builds the part it says it does", () => {
-    const { shape } = buildScriptShape(EXAMPLE_SCRIPT, {});
-    const [min, max] = shape.boundingBox.bounds;
+    const { body } = buildScriptShape(EXAMPLE_SCRIPT, {});
+    const { min, max } = bodyBounds(body);
 
     // A 60 x 20 x 8 mm name tag, as the description asks for. Rounding the top
     // rim does not change any of the three — it takes material off the corner,
@@ -58,7 +60,7 @@ describe("the worked example", () => {
 
     // And the parameters are real: changing one changes the part.
     const longer = buildScriptShape(EXAMPLE_SCRIPT, { length: 100 });
-    const [min, max] = longer.shape.boundingBox.bounds;
+    const { min, max } = bodyBounds(longer.body);
     expect(max[0] - min[0]).toBeCloseTo(100, 1);
   });
 
@@ -69,9 +71,9 @@ describe("the worked example", () => {
      * plate instead of in it, the part still builds, and the example looks
      * fine. Comparing against the plain plate catches it.
      */
-    const made = measureVolume(buildScriptShape(EXAMPLE_SCRIPT, {}).shape);
-    const plainPlate = measureVolume(
-      buildScriptShape("return roundedRect(60, 20, 5).extrude(8);", {}).shape,
+    const made = bodyVolume(buildScriptShape(EXAMPLE_SCRIPT, {}).body);
+    const plainPlate = bodyVolume(
+      buildScriptShape("return roundedRect(60, 20, 5).extrude(8);", {}).body,
     );
 
     // A 4 mm hole through 8 mm of plate is about 100 mm³ on its own.

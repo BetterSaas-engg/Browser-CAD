@@ -11,7 +11,7 @@
  * So these tests are about the *class* of the thrown error, not its message.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { measureVolume, setOC } from "replicad";
+import { setOC } from "replicad";
 import initOpenCascade from "replicad-opencascadejs";
 import { buildDesign, buildDesignShape } from "./build";
 import { loadBundledFontsFromDisk } from "../shapes/bundledFonts.node";
@@ -20,6 +20,7 @@ import { DESIGN_VERSION, newItem } from "../design";
 import { DesignRefusal, isRefusal, refuse } from "../refusal";
 import { BED_SIZE_MM } from "../printer";
 import type { Design, DesignItem } from "../design";
+import { bodyBounds, bodyVolume } from "../organic/body";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -176,7 +177,7 @@ describe("what a build reports back", () => {
 describe("the finished part is centred on the origin and sits on the bed", () => {
   /** Where the part sits: its centre in X and Y, and its lowest Z. */
   const seatOf = (d: Design) => {
-    const [min, max] = buildDesignShape(d).boundingBox.bounds;
+    const { min, max } = bodyBounds(buildDesignShape(d));
     return { x: (min[0] + max[0]) / 2, y: (min[1] + max[1]) / 2, z: min[2] };
   };
 
@@ -222,7 +223,7 @@ describe("the finished part is centred on the origin and sits on the bed", () =>
     // Centring is a translation: the same material, the same size, somewhere
     // else. Anything more would be the app editing the design.
     const far = design(at(newItem("box", { width: 40, depth: 30, height: 10 }), 120, 90, 55));
-    const [min, max] = buildDesignShape(far).boundingBox.bounds;
+    const { min, max } = bodyBounds(buildDesignShape(far));
     expect(max[0] - min[0]).toBeCloseTo(40, 6);
     expect(max[1] - min[1]).toBeCloseTo(30, 6);
     expect(max[2] - min[2]).toBeCloseTo(10, 6);
@@ -235,7 +236,7 @@ describe("the finished part is centred on the origin and sits on the bed", () =>
       newItem("box", { width: 80, depth: 40, height: 10 }),
       at(newItem("cylinder", { diameter: 10, height: 30 }), 30, 0, 10),
     );
-    const [min, max] = buildDesignShape(assembled).boundingBox.bounds;
+    const { min, max } = bodyBounds(buildDesignShape(assembled));
     // The base spans 80 mm; the post pushes the top to 40 mm. Centred, the base
     // runs from −40 to +40 and the post still stands over +30.
     expect(max[0] - min[0]).toBeCloseTo(80, 6);
@@ -269,11 +270,11 @@ describe("the finished part is centred on the origin and sits on the bed", () =>
         params: {},
       },
     };
-    const [min, max] = buildDesignShape(measured).boundingBox.bounds;
+    const { min, max } = bodyBounds(buildDesignShape(measured));
     expect(max[0] - min[0]).toBeCloseTo(100, 6);
     expect((min[0] + max[0]) / 2).toBeCloseTo(0, 6);
     // The hole is real, and it is at one end rather than in the middle.
-    expect(measureVolume(buildDesignShape(measured))).toBeLessThan(100 * 20 * 10);
-    expect(measureVolume(buildDesignShape(measured))).toBeGreaterThan(100 * 20 * 10 - Math.PI * 16 * 10 - 1);
+    expect(bodyVolume(buildDesignShape(measured))).toBeLessThan(100 * 20 * 10);
+    expect(bodyVolume(buildDesignShape(measured))).toBeGreaterThan(100 * 20 * 10 - Math.PI * 16 * 10 - 1);
   });
 });

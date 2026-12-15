@@ -13,6 +13,7 @@ import { buildDesign, buildScriptShape } from "./build";
 import { designStl } from "./stl";
 import { catalog } from "../shapes/shapeLibrary";
 import { loadBundledFonts } from "../shapes/bundledFonts";
+import { loadManifold } from "../organic/loadManifold";
 import { meshBuffers } from "../mesh";
 import { isRefusal } from "../refusal";
 import type { ShapeCatalogEntry } from "../shapes/shapeLibrary";
@@ -113,6 +114,10 @@ function fail(context: string, error: unknown): void {
 const kernelReady: Promise<void> = Promise.all([
   initOpenCascade({ locateFile: () => wasmUrl }).then((oc) => setOC(oc)),
   loadBundledFonts(),
+  // The mesh kernel (D85). A fraction of OpenCascade's size, so it costs
+  // nothing to load alongside it — and loading it lazily would mean the first
+  // organic shape stalled on a download instead of building.
+  loadManifold(),
 ]).then(() => undefined);
 
 kernelReady.then(

@@ -129,10 +129,23 @@ export function createViewport(container: HTMLElement): Viewport {
     part = new Mesh(surface, partMaterial);
     scene.add(part);
 
-    const wire = new BufferGeometry();
-    wire.setAttribute("position", new BufferAttribute(mesh.edges, 3));
-    edges = new LineSegments(wire, edgeMaterial);
-    scene.add(edges);
+    /*
+     * A part built by the mesh kernel has no edges, and that is deliberate.
+     *
+     * The wireframe draws the *creases* of an exact solid — where two faces
+     * meet at an angle — which is what makes a hole read as round and a chamfer
+     * read as a chamfer. A blended shape has no creases to draw: every triangle
+     * meets its neighbour at a shallow angle, so a wireframe over it would be a
+     * net of thirty thousand lines drawn over a smooth surface (D85). An empty
+     * buffer means no lines, and three.js is content with that — but an empty
+     * `LineSegments` in the scene is pointless, so it is simply not added.
+     */
+    if (mesh.edges.length > 0) {
+      const wire = new BufferGeometry();
+      wire.setAttribute("position", new BufferAttribute(mesh.edges, 3));
+      edges = new LineSegments(wire, edgeMaterial);
+      scene.add(edges);
+    }
 
     surface.computeBoundingBox();
     partBounds = surface.boundingBox;

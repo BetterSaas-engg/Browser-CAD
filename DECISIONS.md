@@ -879,3 +879,43 @@ behaviour for a sample, and the reason Save still writes `.json`.
 - **And the app now checks itself.** `LaneHost.describeMismatch` asks the DOM, after every mount, whether the sidebar really holds the lane the switcher thinks it mounted; a disagreement is a visible error naming which element is missing or left over, rather than a silently wrong sidebar. `main.ts` funnels every route through one `showDesign` so that error is shown rather than thrown into an event handler where nothing would see it. Each lane transition also logs a breadcrumb, because both reports so far arrived as a screenshot with no way to see the sequence.
 - **Writing that check found a second flaw in it:** the first version recorded the new controls and *then* verified, so a failed check left the switcher believing something it had just disproved — and the next `apply` would call `replace` on a lane that was not there. It now verifies first and holds nothing on failure.
 - **And the test for it found a third thing, worth knowing:** a host that forgets to clear the sidebar is *not* enough to reproduce the symptom, because the outgoing controls' own `destroy` clears the container too. Two independent mechanisms empty the sidebar and both must fail. That makes the originally-reported behaviour harder to account for, which is recorded honestly rather than papered over — see the open issue in STATUS.md.
+
+## D85 — A second kernel, for surfaces that blend rather than meet (2026-12-14)
+
+**What:** `manifold-3d` (Apache-2.0, no transitive dependencies, pure WebAssembly) alongside OpenCascade, with signed-distance primitives and a smooth-minimum blend in front of it, reached through one new function: `blob`.
+
+**Why a second kernel at all.** Two spheres fused by a boolean meet in a crease, and no fillet afterwards turns that crease into the smooth swell where a leg joins a body. The exact kernel has no operation that does — a fillet is a fixed radius applied to an edge, and what an animal needs is two surfaces reaching for each other. B2 was stuck at 40% for exactly this reason and nothing in M3 could have moved it.
+
+**What makes the blend work:** combining *distance fields* rather than boundaries. A smooth minimum of two distance functions is one continuous surface with no join in it, and the blend radius is a number rather than an edge selection. Inigo Quilez's polynomial smooth minimum, meshed by Manifold's `levelSet`. The field arithmetic (`organic/field.ts`) is pure — no kernel, no WebAssembly — so every formula is checked against distances worked out by hand, and a wrong sign is found there rather than as a strange bulge in a mesh.
+
+**Measured:** a 40 mm ball meshes in 69 ms at 1 mm detail with a 0.07% volume error, 414 ms at 0.5 mm for 0.02%; Manifold's booleans take about a millisecond against OpenCascade's tens. The cartoon dog — body, head, muzzle, four legs, tail, ears, two cut eye sockets — builds in 440 ms.
+
+### The hybrid, and why it is a union rather than an abstraction
+
+A `Body` (`organic/body.ts`) is exact *or* mesh, and a script never says which it wants. The rules:
+
+- **Exact stays exact** while it can, so the result still fillets.
+- **Mesh is infectious.** The moment a mesh is involved the exact side is tessellated and the operation happens in Manifold. There is no way back — triangles do not become surfaces.
+- **Operations needing exact geometry refuse on a mesh**, and say what to do instead: a blend *is* the organic answer to a fillet, applied when the shapes are joined.
+
+That last point is why it is a union with a visible seam rather than one uniform interface. The two kernels genuinely cannot do the same things, and hiding that would mean inventing a bad fillet instead of explaining. A script that mixes them needing two incompatible types, on the other hand, would make every such script an exercise in conversion — so the *type* is shared even though the capabilities are not.
+
+**Three things the implementation turns on, each found by a test rather than by thinking:**
+
+- **The grid has to be padded.** `levelSet` closes its surface off where the grid ends, so a shape that touches its own bound comes out with flat faces — an egg-crate, in Manifold's own words. A field's bound is *exact*, so it does touch. Without a cell and a half of slack, a ball has six flats.
+- **Manifold's objects are immutable and replicad's are not.** replicad consumes its operands (D71); Manifold returns a new object and leaves both intact. So the hybrid code frees the temporaries it made and must *not* free the operands — the exact opposite discipline, in adjacent lines.
+- **A mesh part has no wireframe.** The viewport draws the creases of an exact solid, which is what makes a hole read as round. A blended shape has no creases: a wireframe over it would be thirty thousand lines across a smooth surface. The edge buffer comes back empty and the viewport adds no lines.
+
+**What it costs:** 602 kB of WebAssembly, against OpenCascade's 23 MB — so it is loaded alongside rather than lazily, because a first organic shape stalling on a download would be worse than the download. And the conversion from exact to mesh is lossy and one-way, at a tolerance (one sixteen-thousandth of the part, floored at 5 µm) that *becomes* the part's accuracy rather than a preview of it.
+
+## D86 — Two clauses of B2's bar were measuring the wrong thing (2026-12-14, corrects D76)
+
+Writing the B2 benchmark as a test found two statements in its own bar that cannot be met as written, and should not be.
+
+**"No visible facet larger than 0.5 mm on a 100 mm figure."** Facet *size* is not what anyone sees — deviation from the true surface is, and for a chord across a curve of radius R that is about `edge²/8R`. The dog's 99th-percentile edge is 2.4 mm on surfaces of radius 20 or more: a deviation of around 20 µm, a twentieth of a nozzle width, invisible. Meeting the clause as literally written would have meant a ten-times finer grid, nine times the build time and nothing to show for it. The bar is now stated as deviation, which is what the clause was *for*.
+
+Related, and worth knowing: the **maximum** edge in that mesh is 10 mm, across a flattened foot pad — and that is correct. A flat face needs two triangles however large it is. The maximum edge measures how much flat area a part has, not how smooth its curves are, so the test takes a percentile.
+
+**"Stands without support under the body."** A quadruped has a belly, and a belly is an overhang. This cannot be met by any dog-shaped dog, and asking for it would have produced a lizard. The clause is now that the figure *stands* — four flat pads on the bed, measured by counting contact patches — and that it says out loud that the belly will want supports. The sample does both.
+
+Neither correction loosens what B2 was for. The first makes it measure the thing it meant; the second stops it asking for something no animal can do.

@@ -8,6 +8,7 @@ import { loadBundledFontsFromDisk } from "./bundledFonts.node";
 import { buildDesignShape } from "../kernel/build";
 import { DESIGN_VERSION, newItem } from "../design";
 import type { Design, DesignItem } from "../design";
+import { bodyBounds, bodyVolume } from "../organic/body";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -236,7 +237,7 @@ describe("raised and engraved on a plate", () => {
   it("adds volume when the text stands on the face", () => {
     // Sitting exactly on the top face, so the two solids meet on a plane and
     // the fused volume is the sum rather than a union of overlapping material.
-    const raised = measureVolume(buildDesignShape(design(plate, lettering("add", PLATE.height))));
+    const raised = bodyVolume(buildDesignShape(design(plate, lettering("add", PLATE.height))));
 
     expect(raised).toBeGreaterThan(plateVolume);
     expect(raised).toBeCloseTo(plateVolume + letteringVolume(), 6);
@@ -245,7 +246,7 @@ describe("raised and engraved on a plate", () => {
   it("removes volume when the text is cut into the face", () => {
     // Sunk 1 mm into a 5 mm plate, with the other 0.5 mm poking out above it,
     // so no face of the cutting tool is coplanar with a face of the plate.
-    const engraved = measureVolume(
+    const engraved = bodyVolume(
       buildDesignShape(design(plate, lettering("cut", PLATE.height - 1))),
     );
 
@@ -260,9 +261,9 @@ describe("raised and engraved on a plate", () => {
   });
 
   it("leaves the plate's outline alone when engraving", () => {
-    const [min, max] = buildDesignShape(
-      design(plate, lettering("cut", PLATE.height - 1)),
-    ).boundingBox.bounds;
+    const { min, max } = bodyBounds(
+      buildDesignShape(design(plate, lettering("cut", PLATE.height - 1))),
+    );
 
     expect(max[0] - min[0]).toBeCloseTo(PLATE.width, 6);
     expect(max[1] - min[1]).toBeCloseTo(PLATE.depth, 6);
@@ -271,8 +272,8 @@ describe("raised and engraved on a plate", () => {
   });
 
   it("engraves and raises the same lettering, differing only in operation", () => {
-    const raised = measureVolume(buildDesignShape(design(plate, lettering("add", PLATE.height))));
-    const engraved = measureVolume(
+    const raised = bodyVolume(buildDesignShape(design(plate, lettering("add", PLATE.height))));
+    const engraved = bodyVolume(
       buildDesignShape(design(plate, lettering("cut", PLATE.height - 1))),
     );
     expect(raised).toBeGreaterThan(plateVolume);

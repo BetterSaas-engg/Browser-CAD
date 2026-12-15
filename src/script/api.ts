@@ -34,13 +34,30 @@ import {
   drawRoundedRectangle,
   isShape3D,
   makeSphere,
-  measureVolume,
 } from "replicad";
 import type { CurveType, Drawing, PlaneName, Point, Shape3D, SurfaceType } from "replicad";
 import { layOutText } from "../shapes/textLayout";
 import { refuse } from "../refusal";
 import { SCRIPT_GLOBALS } from "./apiDocs";
 import type { SizeMm } from "../printer";
+import {
+  bodyAdd,
+  bodyBounds,
+  bodyCut,
+  bodyIntersect,
+  bodyMirror,
+  bodyRotate,
+  bodyScale,
+  bodyTranslate,
+  bodyVolume,
+  exactBody,
+  isBody,
+  refuseOnMesh,
+} from "../organic/body";
+import type { Body } from "../organic/body";
+import { ball, block, difference, donut, rod, union } from "../organic/field";
+import type { Field, Vec3 } from "../organic/field";
+import { meshField } from "../organic/meshing";
 
 /* ------------------------------------------------------------------ *
  * The wrappers
@@ -54,7 +71,14 @@ import type { SizeMm } from "../printer";
  * at all, because there is no binding for a script to name.
  */
 const DRAWINGS = new WeakMap<Sketch, Drawing>();
-const SHAPES = new WeakMap<Solid, Shape3D>();
+/**
+ * A solid's geometry, which may be exact or a mesh (D85).
+ *
+ * The union lives in `organic/body.ts`; a script never sees which it has, and
+ * only the operations that genuinely need exact surfaces — fillet, chamfer,
+ * shell — say so.
+ */
+const BODIES = new WeakMap<Solid, Body>();
 
 /**
  * A copy of a kernel object, because kernel operations consume their operands.
@@ -214,52 +238,57 @@ export class Sketch {
 
 /** A three-dimensional part. */
 export class Solid {
-  constructor(shape: Shape3D) {
-    if (!shape || !isShape3D(shape)) {
-      throw new Error("Internal: Solid wraps a replicad Shape3D.");
+  constructor(input: Shape3D | Body) {
+    const body = isBody(input) ? input : exactBody(input);
+    if (body.kind === "exact" && !isShape3D(body.shape)) {
+      throw new Error("Internal: Solid wraps a replicad Shape3D or a mesh body.");
     }
-    SHAPES.set(this, shape);
+    BODIES.set(this, body);
   }
 
   add(other: Solid): Solid {
-    return new Solid(asSolid(guard(() => copy(shapeOf(this)).fuse(copy(shapeOf(other))), "add two solids"), "add"));
+    return new Solid(bodyAdd(bodyOf(this), bodyOf(other)));
   }
 
   cut(other: Solid): Solid {
-    return new Solid(asSolid(guard(() => copy(shapeOf(this)).cut(copy(shapeOf(other))), "cut one solid from another"), "cut"));
+    return new Solid(bodyCut(bodyOf(this), bodyOf(other)));
   }
 
   intersect(other: Solid): Solid {
-    return new Solid(
-      asSolid(guard(() => copy(shapeOf(this)).intersect(copy(shapeOf(other))), "intersect two solids"), "intersect"),
-    );
+    return new Solid(bodyIntersect(bodyOf(this), bodyOf(other)));
   }
 
   move(x: number, y = 0, z = 0): Solid {
     return new Solid(
-      copy(shapeOf(this)).translate([number(x, "x"), number(y, "y"), number(z, "z")]) as Shape3D,
+      bodyTranslate(bodyOf(this), [number(x, "x"), number(y, "y"), number(z, "z")]),
     );
   }
 
-  rotate(degrees: number, axis: AxisName = "Z", origin: Point = [0, 0, 0]): Solid {
+  rotate(degrees: number, axis: AxisName = "Z", origin: Vec3 = [0, 0, 0]): Solid {
     return new Solid(
-      copy(shapeOf(this)).rotate(number(degrees, "degrees"), origin, axisVector(axis)) as Shape3D,
+      bodyRotate(
+        bodyOf(this),
+        number(degrees, "degrees"),
+        axisVector(axis) as Vec3,
+        readTriple(origin, "the origin to turn about"),
+      ),
     );
   }
 
   mirror(plane: PlaneName = "YZ"): Solid {
-    return new Solid(copy(shapeOf(this)).mirror(planeName(plane)) as Shape3D);
+    return new Solid(bodyMirror(bodyOf(this), planeName(plane) as "XY" | "YZ" | "XZ"));
   }
 
   scale(factor: number): Solid {
-    return new Solid(copy(shapeOf(this)).scale(positive(factor, "scale factor")) as Shape3D);
+    return new Solid(bodyScale(bodyOf(this), positive(factor, "scale factor")));
   }
 
   fillet(radius: number, selector?: EdgeSelectorFn): Solid {
+    refuseOnMesh(bodyOf(this), "fillet");
     return new Solid(
       asSolid(
         guard(
-          () => copy(shapeOf(this)).fillet(positive(radius, "fillet radius"), edgeFilter(selector, shapeOf(this))),
+          () => copy(exactShapeOf(this)).fillet(positive(radius, "fillet radius"), edgeFilter(selector, exactShapeOf(this))),
           "round the edges of a solid",
           "A fillet radius must be smaller than half the thinnest wall its edge belongs to, " +
             "and neighbouring fillets must not run into each other.",
@@ -270,10 +299,11 @@ export class Solid {
   }
 
   chamfer(size: number, selector?: EdgeSelectorFn): Solid {
+    refuseOnMesh(bodyOf(this), "chamfer");
     return new Solid(
       asSolid(
         guard(
-          () => copy(shapeOf(this)).chamfer(positive(size, "chamfer size"), edgeFilter(selector, shapeOf(this))),
+          () => copy(exactShapeOf(this)).chamfer(positive(size, "chamfer size"), edgeFilter(selector, exactShapeOf(this))),
           "chamfer the edges of a solid",
           "A chamfer must be smaller than the material it is cutting into.",
         ),
@@ -283,6 +313,7 @@ export class Solid {
   }
 
   shell(thickness: number, selector: FaceSelectorFn): Solid {
+    refuseOnMesh(bodyOf(this), "shell");
     if (typeof selector !== "function") {
       refuse("shell needs to be told which faces to open, for example `shell(2, f => f.top())`.");
     }
@@ -290,9 +321,9 @@ export class Solid {
       asSolid(
         guard(
           () =>
-            copy(shapeOf(this)).shell(
+            copy(exactShapeOf(this)).shell(
               positive(thickness, "shell thickness"),
-              faceFilter(selector, shapeOf(this)),
+              faceFilter(selector, exactShapeOf(this)),
             ),
           "hollow out a solid",
           "The wall may be thicker than the part can hold, or the faces chosen may not " +
@@ -305,7 +336,7 @@ export class Solid {
 
   /** Where the part is and how big, as plain numbers a script can do sums with. */
   bounds(): { min: SizeMm; max: SizeMm; size: SizeMm; centre: SizeMm } {
-    const [min, max] = shapeOf(this).boundingBox.bounds;
+    const { min, max } = bodyBounds(bodyOf(this));
     const triple = (f: (i: number) => number): SizeMm => [f(0), f(1), f(2)];
     return {
       min: triple((i) => min[i]),
@@ -316,7 +347,7 @@ export class Solid {
   }
 
   volume(): number {
-    return measureVolume(shapeOf(this));
+    return bodyVolume(bodyOf(this));
   }
 }
 
@@ -367,21 +398,36 @@ function drawingOf(sketch: Sketch): Drawing {
   return drawing;
 }
 
-/** The replicad shape behind a solid. */
-export function shapeOf(solid: Solid): Shape3D {
-  const shape = SHAPES.get(solid);
-  if (!shape) {
+/** The geometry behind a solid, of either kind. */
+export function bodyOf(solid: Solid): Body {
+  const body = BODIES.get(solid);
+  if (!body) {
     refuse(
       "That is not a solid. A script must return a solid — the result of box, cylinder, " +
-        "sphere, cone, loft, or a sketch that has been extruded or revolved.",
+        "sphere, cone, loft, blob, or a sketch that has been extruded or revolved.",
     );
   }
-  return shape;
+  return body;
+}
+
+/**
+ * The exact shape behind a solid, for the operations that need one.
+ *
+ * `refuseOnMesh` has already explained the mesh case by the time anything calls
+ * this, so reaching it with a mesh would be our own bug rather than the user's
+ * — hence a plain error rather than a refusal.
+ */
+function exactShapeOf(solid: Solid): Shape3D {
+  const body = bodyOf(solid);
+  if (body.kind !== "exact") {
+    throw new Error("Internal: this operation needs exact geometry and was not guarded.");
+  }
+  return body.shape;
 }
 
 /** Whether a value is one of our solids, for checking what a script returned. */
 export function isSolid(value: unknown): value is Solid {
-  return value instanceof Solid && SHAPES.has(value);
+  return value instanceof Solid && BODIES.has(value);
 }
 
 /* ------------------------------------------------------------------ *
@@ -906,6 +952,10 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
     loft: (sections: unknown, options: { ruled?: boolean; axis?: AxisName } = {}): Solid =>
       loftSections(sections, options),
 
+    // --- organic ---
+    blob: (parts: unknown, options: { blend?: number; detail?: number } = {}): Solid =>
+      buildBlob(parts, options),
+
     // --- patterns ---
     repeat: (solid: unknown, count: number, x: number, y = 0, z = 0): Solid => {
       const original = asOurSolid(solid, "repeat");
@@ -918,7 +968,7 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
       return result;
     },
 
-    repeatAround: (solid: unknown, count: number, axis: AxisName = "Z", origin: Point = [0, 0, 0]): Solid => {
+    repeatAround: (solid: unknown, count: number, axis: AxisName = "Z", origin: Vec3 = [0, 0, 0]): Solid => {
       const original = asOurSolid(solid, "repeatAround");
       const n = wholeCount(count, "repeatAround");
       let result = original;
@@ -937,6 +987,144 @@ export function createScriptApi(context: ScriptContext): Record<string, unknown>
   };
 
   return api;
+}
+
+/* ------------------------------------------------------------------ *
+ * Organic shapes
+ * ------------------------------------------------------------------ */
+
+/** One lump of a blob, as a script describes it. */
+interface BlobPart {
+  ball?: unknown;
+  rod?: unknown;
+  block?: unknown;
+  donut?: unknown;
+  at?: unknown;
+  from?: unknown;
+  to?: unknown;
+  round?: unknown;
+  cut?: unknown;
+}
+
+const BLOB_MAX_PARTS = 64;
+
+/** An `[x, y, z]` triple, checked. */
+function readTriple(value: unknown, what: string): Vec3 {
+  if (!Array.isArray(value) || value.length !== 3) {
+    refuse(`${what} must be an [x, y, z] triple; got ${describeValue(value)}.`);
+  }
+  return [
+    number(value[0], `${what} x`),
+    number(value[1], `${what} y`),
+    number(value[2], `${what} z`),
+  ];
+}
+
+/** One part of a blob as a distance field. */
+function blobPartField(raw: unknown, index: number): { field: Field; cut: boolean } {
+  if (typeof raw !== "object" || raw === null) {
+    refuse(`Part ${index + 1} of the blob is not an object. Each part is { ball: 40, at: [0, 0, 0] }.`);
+  }
+  const part = raw as BlobPart;
+  const where = `part ${index + 1} of the blob`;
+  const cut = part.cut === true;
+
+  const kinds = (["ball", "rod", "block", "donut"] as const).filter((k) => part[k] !== undefined);
+  if (kinds.length === 0) {
+    refuse(`${where} says nothing about what it is. Give it a ball, rod, block or donut.`);
+  }
+  if (kinds.length > 1) {
+    refuse(`${where} is both a ${kinds[0]} and a ${kinds[1]}. Each part is one thing.`);
+  }
+
+  switch (kinds[0]) {
+    case "ball":
+      return {
+        cut,
+        field: ball(
+          positive(part.ball, `${where}'s diameter`),
+          part.at === undefined ? [0, 0, 0] : readTriple(part.at, `${where}'s position`),
+        ),
+      };
+    case "rod": {
+      if (part.from === undefined || part.to === undefined) {
+        refuse(`${where} is a rod, so it needs \`from\` and \`to\` points.`);
+      }
+      return {
+        cut,
+        field: rod(
+          positive(part.rod, `${where}'s diameter`),
+          readTriple(part.from, `${where}'s start`),
+          readTriple(part.to, `${where}'s end`),
+        ),
+      };
+    }
+    case "block":
+      return {
+        cut,
+        field: block(
+          readTriple(part.block, `${where}'s size`).map((n, axis) =>
+            positive(n, `${where}'s size on axis ${axis + 1}`),
+          ) as Vec3,
+          part.at === undefined ? [0, 0, 0] : readTriple(part.at, `${where}'s position`),
+          part.round === undefined ? 0 : number(part.round, `${where}'s corner radius`),
+        ),
+      };
+    case "donut": {
+      const sizes = part.donut;
+      if (!Array.isArray(sizes) || sizes.length !== 2) {
+        refuse(`${where} is a donut, so it needs [ringDiameter, tubeDiameter].`);
+      }
+      return {
+        cut,
+        field: donut(
+          positive(sizes[0], `${where}'s ring diameter`),
+          positive(sizes[1], `${where}'s tube diameter`),
+          part.at === undefined ? [0, 0, 0] : readTriple(part.at, `${where}'s position`),
+        ),
+      };
+    }
+  }
+}
+
+/**
+ * A shape built from lumps that blend into each other.
+ *
+ * The answer to everything the exact kernel is wrong for. Two spheres fused by
+ * a boolean meet in a crease, and no fillet afterwards turns that crease into
+ * the smooth swell where a leg joins a body — so this does not fuse them at
+ * all. It combines their *distance fields* with a smooth minimum (D85), which
+ * produces one continuous surface with no join in it, and meshes the result.
+ *
+ * Declarative rather than fluent on purpose: a list of lumps and one blend
+ * radius is hard to get wrong, reads like a description of the thing, and is
+ * what a model writes most reliably.
+ */
+function buildBlob(parts: unknown, options: { blend?: number; detail?: number } = {}): Solid {
+  if (!Array.isArray(parts) || parts.length === 0) {
+    refuse("blob needs a list of parts, as [{ ball: 40, at: [0, 0, 0] }, …].");
+  }
+  if (parts.length > BLOB_MAX_PARTS) {
+    refuse(
+      `blob was given ${parts.length} parts; the limit is ${BLOB_MAX_PARTS}. ` +
+        "Every part is evaluated at every grid point, so this is where the time goes.",
+    );
+  }
+
+  const blend = options.blend === undefined ? 0 : number(options.blend, "the blend radius");
+  if (blend < 0) refuse(`The blend radius cannot be negative; got ${blend}.`);
+
+  const read = parts.map((part, index) => blobPartField(part, index));
+  const solid = read.filter((p) => !p.cut).map((p) => p.field);
+  const hollow = read.filter((p) => p.cut).map((p) => p.field);
+
+  if (solid.length === 0) {
+    refuse("Every part of that blob is a cut, so there is nothing to cut from.");
+  }
+
+  const field = difference(union(solid, blend), hollow, blend);
+  const detail = options.detail === undefined ? undefined : positive(options.detail, "the detail");
+  return new Solid({ kind: "mesh", manifold: meshField(field, detail) });
 }
 
 /* ------------------------------------------------------------------ *

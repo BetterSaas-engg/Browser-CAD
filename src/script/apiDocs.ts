@@ -473,6 +473,62 @@ const TOOLS: ApiGroup = {
   ],
 };
 
+/** Shapes whose surfaces blend into each other rather than meeting at an edge. */
+const ORGANIC: ApiGroup = {
+  title: "Organic shapes",
+  preamble:
+    "For anything that should look grown rather than machined — an animal, a toy, a " +
+    "grip, a body. `blob` combines lumps by *blending* their surfaces into each other " +
+    "over a stated radius, so a leg meets a body in a smooth swell rather than a crease. " +
+    "Nothing else in this API can do that: fusing two spheres leaves a visible join, and " +
+    "no fillet afterwards removes it. What it gives back is a **mesh** rather than " +
+    "exact geometry. It moves, cuts, combines and exports like anything else, and " +
+    "`fillet`, `chamfer` and `shell` do not apply to it — a blend is the organic answer " +
+    "to a fillet, applied when the shapes are joined.",
+  entries: [
+    {
+      name: "blob",
+      signature: "blob([part, …], { blend, detail })",
+      summary:
+        "A shape made of lumps blended together. `blend` is how far the surfaces reach " +
+        "for each other, in millimetres — 0 is a sharp union, and something like a tenth " +
+        "of the parts' size reads as a natural join. `detail` is the facet size; leave it " +
+        "out and it is chosen from the shape's size.",
+      example:
+        'blob([{ ball: 60, at: [0, 0, 30] }, { ball: 38, at: [0, -30, 60] }], { blend: 10 })',
+    },
+    {
+      name: "blob.ball",
+      signature: "{ ball: diameter, at: [x, y, z] }",
+      summary: "A sphere. The body of an animal, a head, a joint.",
+    },
+    {
+      name: "blob.rod",
+      signature: "{ rod: diameter, from: [x, y, z], to: [x, y, z] }",
+      summary:
+        "A round-ended bar between two points — a leg, an arm, a tail, a neck. The " +
+        "rounded ends are what let it blend into a body.",
+    },
+    {
+      name: "blob.block",
+      signature: "{ block: [w, d, h], at: [x, y, z], round: r }",
+      summary: "A box, optionally with rounded corners. The radius comes out of the size.",
+    },
+    {
+      name: "blob.donut",
+      signature: "{ donut: [ringDiameter, tubeDiameter], at: [x, y, z] }",
+      summary: "A ring lying flat.",
+    },
+    {
+      name: "blob.cut",
+      signature: "{ ball: 20, at: [0, 0, 40], cut: true }",
+      summary:
+        "Any part can be taken away instead of added. A blended cut hollows the crevice " +
+        "smoothly — an eye socket rather than a drilled hole.",
+    },
+  ],
+};
+
 export const API_GROUPS: ApiGroup[] = [
   SOLIDS,
   SKETCHES,
@@ -480,6 +536,7 @@ export const API_GROUPS: ApiGroup[] = [
   COMBINING,
   SHAPING,
   SELECTORS,
+  ORGANIC,
   TOOLS,
 ];
 

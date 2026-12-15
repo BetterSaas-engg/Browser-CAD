@@ -17,7 +17,8 @@ import { SCRIPT_GLOBALS } from "./apiDocs";
 import { createScriptApi, scriptApiNames } from "./api";
 import { buildScriptShape } from "../kernel/build";
 import { findShapeProblem } from "../kernel/soundness";
-import { measureVolume } from "replicad";
+import { bodyBounds, bodyVolume } from "../organic/body";
+import { exactOf } from "../organic/exactOf";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -26,18 +27,18 @@ beforeAll(async () => {
 
 /** Run a script and measure what it built. */
 function volumeOf(source: string, params: Record<string, number> = {}): number {
-  return measureVolume(runDesignScript(source, params).shape);
+  return bodyVolume(runDesignScript(source, params).body);
 }
 
 /** Run a script and read its bounding box. */
 function sizeOf(source: string): [number, number, number] {
-  const [min, max] = runDesignScript(source).shape.boundingBox.bounds;
+  const { min, max } = bodyBounds(runDesignScript(source).body);
   return [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
 }
 
 /** The lowest and highest Z of what a script built. */
 function zRange(source: string): [number, number] {
-  const [min, max] = runDesignScript(source).shape.boundingBox.bounds;
+  const { min, max } = bodyBounds(runDesignScript(source).body);
   return [min[2], max[2]];
 }
 
@@ -103,7 +104,7 @@ describe("solids", () => {
       "return rect(10, 10).extrude(5);",
       "return polyline([[0, 0], [10, 0], [0, 20]]).revolve({ angle: 90 });",
     ]) {
-      const [min, max] = runDesignScript(source).shape.boundingBox.bounds;
+      const { min, max } = bodyBounds(runDesignScript(source).body);
       expect(min[2], source).toBeCloseTo(0, 6);
       // Centred in x and y, except a revolve, which is about the Z axis and so
       // spans the radius rather than straddling the origin.
@@ -287,7 +288,7 @@ describe("combining and moving", () => {
     // part symmetric about the origin and twice the material.
     const source = "const a = box(10, 10, 10).move(20, 0, 0); return a.add(a.mirror(\"YZ\"));";
     expect(volumeOf(source)).toBeCloseTo(2000, 4);
-    const [min, max] = runDesignScript(source).shape.boundingBox.bounds;
+    const { min, max } = bodyBounds(runDesignScript(source).body);
     expect(min[0]).toBeCloseTo(-25, 4);
     expect(max[0]).toBeCloseTo(25, 4);
   });
@@ -348,9 +349,9 @@ describe("shaping", () => {
      * refuses what it silently botches. Neither alone is enough, and the volume
      * check that came before D51 would have passed this.
      */
-    const bogus = measureVolume(runDesignScript("return box(40, 30, 10).fillet(8);").shape);
+    const bogus = bodyVolume(runDesignScript("return box(40, 30, 10).fillet(8);").body);
     expect(bogus).toBeGreaterThan(40 * 30 * 10 * 0.9);
-    expect(findShapeProblem(runDesignScript("return box(40, 30, 10).fillet(8);").shape)).toMatch(
+    expect(findShapeProblem(exactOf(runDesignScript("return box(40, 30, 10).fillet(8);").body))).toMatch(
       /not valid/,
     );
     // And the path the app actually uses refuses it.
@@ -448,7 +449,7 @@ describe("parameters and notes", () => {
     expect(run.declared).toEqual([
       { key: "width", label: "width", value: 40, default: 40, min: -1000, max: 1000 },
     ]);
-    expect(measureVolume(run.shape)).toBeCloseTo(4000, 4);
+    expect(bodyVolume(run.body)).toBeCloseTo(4000, 4);
   });
 
   it("uses the value the user set", () => {
@@ -650,7 +651,7 @@ describe("skinning through sections", () => {
     // Shifting the far section 15 mm across widens the part's Y extent to 35.
     expect(sizeOf(src)[1]).toBeCloseTo(35, 3);
     // And it is genuinely lopsided: more material on one side of y = 0.
-    const [min, max] = runDesignScript(src).shape.boundingBox.bounds;
+    const { min, max } = bodyBounds(runDesignScript(src).body);
     expect(Math.abs(min[1])).not.toBeCloseTo(Math.abs(max[1]), 1);
   });
 

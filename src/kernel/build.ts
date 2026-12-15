@@ -16,6 +16,15 @@ import type { Footprint } from "../footprint";
 import { refuse } from "../refusal";
 import { runDesignScript } from "../script/run";
 import type { DeclaredParam } from "../script/api";
+import {
+  bodyBounds,
+  bodyDisplayMesh,
+  bodyVolume,
+  exactBody,
+  meshStatus,
+  seatBody,
+} from "../organic/body";
+import type { Body } from "../organic/body";
 import { assertShapeIsSound, findMeshProblem } from "./soundness";
 
 /**
@@ -66,9 +75,9 @@ export function toPartMesh(shape: Shape3D): PartMesh {
   };
 }
 
-/** The bounding box size of a built shape, in X, Y and Z. */
-function sizeOf(shape: Shape3D): SizeMm {
-  const [min, max] = shape.boundingBox.bounds;
+/** The bounding box size of a built part, in X, Y and Z, whichever kernel made it. */
+function sizeOf(body: Body): SizeMm {
+  const { min, max } = bodyBounds(body);
   return [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
 }
 
@@ -101,11 +110,11 @@ export interface PartData {
  * step.
  */
 export function buildShape(shapeId: string, params: ParamValues): PartData {
-  const shape = shapeById(shapeId).build(params);
-  const mesh = toPartMesh(shape);
+  const body = exactBody(shapeById(shapeId).build(params));
+  const mesh = bodyDisplayMesh(body, toPartMesh);
   return {
-    volumeMm3: measureVolume(shape),
-    sizeMm: sizeOf(shape),
+    volumeMm3: bodyVolume(body),
+    sizeMm: sizeOf(body),
     footprint: footprintOfVertices(mesh.vertices),
     mesh,
   };
@@ -132,13 +141,15 @@ function placeItem(item: DesignItem, index: number): Shape3D {
  * different ways of describing a part, and everything downstream — the
  * re-seating, the soundness checks, the mesh, the STL — is the same for both.
  */
-export function buildDesignShape(design: Design): Shape3D {
-  return isScriptDesign(design) ? buildScriptShape(design.script.source, design.script.params).shape : buildItemsShape(design);
+export function buildDesignShape(design: Design): Body {
+  return isScriptDesign(design)
+    ? buildScriptShape(design.script.source, design.script.params).body
+    : buildItemsShape(design);
 }
 
 /** What a script run produced, beyond the geometry. */
 export interface ScriptOutput {
-  shape: Shape3D;
+  body: Body;
   declared: DeclaredParam[];
   notes: string[];
 }
@@ -152,38 +163,33 @@ export interface ScriptOutput {
  * Nothing about a script's geometry is taken on trust.
  */
 export function buildScriptShape(source: string, params: Record<string, number>): ScriptOutput {
-  const { shape, declared, notes } = runDesignScript(source, params);
-  assertShapeIsSound(shape, "This script");
-  return { shape: seatOnBed(shape), declared, notes };
+  const { body, declared, notes } = runDesignScript(source, params);
+  assertBodyIsSound(body, "This script");
+  return { body: seatBody(body), declared, notes };
 }
 
 /**
- * Put the finished part where the grid is: centred on the origin in X and Y,
- * resting on z = 0.
+ * Is this part sound, whichever kernel made it?
  *
- * D21 did this in Z alone, and its reasoning applies just as well to the other
- * two axes: *"items are positioned relative to one another; where the
- * combination lands is not something the user should have to manage."* Leaving
- * X and Y out was an omission rather than a decision, and it did not show while
- * every design was one library shape centred on the origin by construction.
- *
- * A script is where it showed. A shoe's stations run from `at: 0` to
- * `at: length`, because that is the natural way to write them — so the sole
- * began at the origin and ran 285 mm off the side of the grid. Asking a script
- * to centre its own output would mean every script ending with the same
- * arithmetic, which is precisely the sort of thing the app should do once.
- *
- * **This cannot affect anything a script computed.** It happens after the script
- * has returned, so a `bounds()` read inside it still describes the part as the
- * script built it.
+ * The two kernels answer differently and both answers matter. OpenCascade's own
+ * `BRepCheck_Analyzer` is the only thing that can see a self-intersecting face
+ * (D51). Manifold, by contrast, cannot *produce* a non-manifold result — it
+ * would have thrown — so for a mesh the question is only whether it reports an
+ * error status and has triangles at all. The mesh check in `buildDesign` then
+ * asks the slicer's question of both.
  */
-function seatOnBed(shape: Shape3D): Shape3D {
-  const [min, max] = shape.boundingBox.bounds;
-  const dx = -(min[0] + max[0]) / 2;
-  const dy = -(min[1] + max[1]) / 2;
-  const dz = -min[2];
-  if (dx === 0 && dy === 0 && dz === 0) return shape;
-  return shape.translate([dx, dy, dz]) as Shape3D;
+function assertBodyIsSound(body: Body, where: string): void {
+  if (body.kind === "exact") {
+    assertShapeIsSound(body.shape, where);
+    return;
+  }
+  const problem = meshStatus(body);
+  if (problem) {
+    refuse(
+      `${where} did not build a sound mesh: ${problem}. ` +
+        "It has not been shown or exported, because the result would not be printable.",
+    );
+  }
 }
 
 /**
@@ -193,7 +199,7 @@ function seatOnBed(shape: Shape3D): Shape3D {
  * result so far, and the finished solid is dropped so its lowest point is on
  * z = 0 (D21).
  */
-export function buildItemsShape(design: ItemDesign): Shape3D {
+export function buildItemsShape(design: ItemDesign): Body {
   const items = design.items;
   if (items.length === 0) {
     refuse("The design is empty. Add a shape to start.");
@@ -224,13 +230,13 @@ export function buildItemsShape(design: ItemDesign): Shape3D {
   }
 
   // Re-seat on the bed. Items are positioned relative to each other; where the
-  // combined result lands in Z is not something the user should have to manage.
-  const seated = seatOnBed(result);
+  // combined result lands is not something the user should have to manage.
+  const seated = seatBody(exactBody(result));
 
   // And once more on the finished part. Every item can be a sound solid and the
   // combination still not be — a boolean between two valid shapes can leave a
   // zero-thickness wall or a face that touches itself.
-  assertShapeIsSound(seated, "This design");
+  assertBodyIsSound(seated, "This design");
   return seated;
 }
 
@@ -238,20 +244,20 @@ export function buildItemsShape(design: ItemDesign): Shape3D {
 export function buildDesign(design: Design): PartData {
   let declared: DeclaredParam[] | undefined;
   let notes: string[] | undefined;
-  let shape: Shape3D;
+  let body: Body;
 
   if (isScriptDesign(design)) {
     const run = buildScriptShape(design.script.source, design.script.params);
-    shape = run.shape;
+    body = run.body;
     // Carried back so the sidebar can show the sliders the script asked for and
     // whatever it had to say. Only a script produces these.
     declared = run.declared;
     notes = run.notes;
   } else {
-    shape = buildItemsShape(design);
+    body = buildItemsShape(design);
   }
 
-  const mesh = toPartMesh(shape);
+  const mesh = bodyDisplayMesh(body, toPartMesh);
 
   // The last check, on the actual triangles. Free here, because the mesh had to
   // be made anyway, and it is the only one that speaks for what a slicer will
@@ -265,8 +271,8 @@ export function buildDesign(design: Design): PartData {
   }
 
   return {
-    volumeMm3: measureVolume(shape),
-    sizeMm: sizeOf(shape),
+    volumeMm3: bodyVolume(body),
+    sizeMm: sizeOf(body),
     footprint: footprintOfVertices(mesh.vertices),
     mesh,
     declared,

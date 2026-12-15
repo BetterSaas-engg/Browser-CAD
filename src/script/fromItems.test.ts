@@ -9,7 +9,7 @@
  * these would catch it.
  */
 import { beforeAll, describe, expect, it } from "vitest";
-import { measureVolume, setOC } from "replicad";
+import { setOC } from "replicad";
 import initOpenCascade from "replicad-opencascadejs";
 import { loadBundledFontsFromDisk } from "../shapes/bundledFonts.node";
 import { buildItemsShape, buildScriptShape } from "../kernel/build";
@@ -18,6 +18,7 @@ import type { DesignItem, ItemDesign } from "../design";
 import { SHAPES, defaultsFor } from "../shapes/shapeLibrary";
 import { CONVERTIBLE_SHAPES, scriptFromItems } from "./fromItems";
 import { HEART_OUTLINE } from "../svg/heart";
+import { bodyBounds, bodyVolume } from "../organic/body";
 
 beforeAll(async () => {
   setOC(await initOpenCascade());
@@ -38,7 +39,7 @@ function expectSamePart(itemDesign: ItemDesign): void {
   if (!converted.ok) return;
 
   const fromItems = buildItemsShape(itemDesign);
-  const fromScript = buildScriptShape(converted.source, {}).shape;
+  const fromScript = buildScriptShape(converted.source, {}).body;
 
   /*
    * A relative bound, not an absolute one, for the reason D17 gives: the
@@ -53,11 +54,11 @@ function expectSamePart(itemDesign: ItemDesign): void {
    * tight enough that a genuinely wrong formula — the wrong radius convention,
    * say — would be out by percent and fail here.
    */
-  const expected = measureVolume(fromItems);
-  expect(Math.abs(measureVolume(fromScript) - expected) / expected).toBeLessThan(1e-5);
+  const expected = bodyVolume(fromItems);
+  expect(Math.abs(bodyVolume(fromScript) - expected) / expected).toBeLessThan(1e-5);
 
-  const [minA, maxA] = fromItems.boundingBox.bounds;
-  const [minB, maxB] = fromScript.boundingBox.bounds;
+  const { min: minA, max: maxA } = bodyBounds(fromItems);
+  const { min: minB, max: maxB } = bodyBounds(fromScript);
   for (let axis = 0; axis < 3; axis++) {
     // A micron, for the same reason.
     expect(minB[axis], `min on axis ${axis}`).toBeCloseTo(minA[axis], 3);

@@ -26,6 +26,7 @@ import { findMeshProblem, findShapeProblem } from "../kernel/soundness";
 import { toPartMesh } from "../kernel/build";
 import { harden } from "./sandbox";
 import type { HardenReport } from "./sandbox";
+import { bodyVolume } from "../organic/body";
 
 let report: HardenReport;
 
@@ -86,7 +87,7 @@ describe("OpenCascade after hardening", () => {
         { ...newItem("cylinder", { diameter: 10, height: 30 }, "cut"), position: { x: 0, y: 0, z: -10 } },
       ],
     };
-    expect(measureVolume(buildDesignShape(design))).toBeCloseTo(12_000 - 250 * Math.PI, 6);
+    expect(bodyVolume(buildDesignShape(design))).toBeCloseTo(12_000 - 250 * Math.PI, 6);
   });
 
   it("still tessellates, and the mesh is still sound", () => {
