@@ -44,6 +44,7 @@ AK is technical but not a seasoned software developer, and this is his first Jav
 ## Environment
 - Windows 11, old Windows PowerShell: it rejects `&&`. Give commands one per line.
 - Node v24. Use npm.
+- **The dev server on port 5173 is AK's.** If you start one, stop it the moment you are done, and confirm the port is free afterwards — `netstat -ano | grep ":5173"` should come back empty. Killing the `npm run dev` wrapper is *not* enough: it orphans the `vite.js` child, which keeps the port and outlives the session. Kill the listening PID itself and check.
 - Windows Application Control is enforced on this laptop and can block compiled native binaries. If an install or tool fails with a DLL/load error, stop and report it rather than working around it silently.
 
 ## Decisions

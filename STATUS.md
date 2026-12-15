@@ -75,6 +75,11 @@ changing it means restarting.
 seconds and tell you what to try. The usual cause is a dev server that
 re-bundled while the tab was open — reload with Ctrl+F5.
 
+**Port 5173 is yours.** If `npm run dev` reports the port is in use, something
+has been left behind: find it with `netstat -ano | findstr :5173` and stop that
+PID. Killing an `npm run dev` wrapper orphans the `vite.js` child, which keeps
+the port.
+
 Checks:
 
 ```powershell
